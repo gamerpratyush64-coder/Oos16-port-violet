@@ -81,7 +81,12 @@ jobs:
             esac
           done
           OUT_IMG="$1"; SRC_DIR="$2"; RAW_IMG="${OUT_IMG}.raw"
-          truncate -s "$SIZE" "$RAW_IMG"
+          DIR_MB=$(du -sm "$SRC_DIR" | awk '{print $1}')
+          REQ_MB=${SIZE%M}
+          FINAL_MB=$(( DIR_MB + 512 ))
+          if [ "$REQ_MB" -gt "$FINAL_MB" ] 2>/dev/null; then FINAL_MB="$REQ_MB"; fi
+          mkdir -p "$(dirname "$OUT_IMG")"
+          truncate -s "${FINAL_MB}M" "$RAW_IMG"
           mkfs.ext4 -F -t ext4 -b 4096 -L "$MOUNT" -d "$SRC_DIR" "$RAW_IMG"
           if [ "$SPARSE" -eq 1 ]; then img2simg "$RAW_IMG" "$OUT_IMG" && rm -f "$RAW_IMG"; else mv "$RAW_IMG" "$OUT_IMG"; fi
           EOF
@@ -109,6 +114,6 @@ jobs:
           body: |
             Experimental OxygenOS 16 (Android 16) port for Redmi Note 7 Pro (`violet`).
             Flash in OrangeFox Recovery, format data, and connect USB to capture `adb logcat *:E` on first boot.
-          files: out/*.zip
+          files: out/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

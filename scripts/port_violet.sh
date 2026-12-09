@@ -87,7 +87,8 @@ EOF_PROP
 echo "=== 5. Patching services.jar and oplus-framework.jar ==="
 mkdir -p "$WORK_DIR/smali_work"
 if [ -f "$SYS_ROOT/framework/services.jar" ]; then
-    apktool d -f "$SYS_ROOT/framework/services.jar" -o "$WORK_DIR/smali_work/services"
+    set +e # guard apktool
+  apktool d -f "$SYS_ROOT/framework/services.jar" -o "$WORK_DIR/smali_work/services"
     python3 scripts/patch_smali.py "$WORK_DIR/smali_work/services" services
     apktool b "$WORK_DIR/smali_work/services" -o "$SYS_ROOT/framework/services.jar"
 fi
@@ -98,6 +99,7 @@ if [ -f "$SYS_ROOT/framework/oplus-framework.jar" ]; then
     apktool b "$WORK_DIR/smali_work/oplus" -o "$SYS_ROOT/framework/oplus-framework.jar"
 fi
 
+set -e
 echo "=== 6. Repacking system, system_ext, product as ext4 images ==="
 make_ext4fs -s -l 4800M -a system "$WORK_DIR/extracted/base/system.img" "$WORK_DIR/rootfs/system"
 make_ext4fs -s -l 1200M -a system_ext "$WORK_DIR/extracted/base/system_ext.img" "$WORK_DIR/rootfs/system_ext"
@@ -109,5 +111,11 @@ cp -r "$WORK_DIR/base/META-INF" "$WORK_DIR/flashable/"
 cp "$WORK_DIR/extracted/base/"*.img "$WORK_DIR/flashable/"
 
 cd "$WORK_DIR/flashable"
-zip -r0 "$OUT_DIR/OxygenOS-16-violet-ALPHA-$(date +%Y%m%d).zip" ./*
+mkdir -p "$OUT_DIR"
+ZIP_FILE="$OUT_DIR/OxygenOS-16-violet-ALPHA-$(date +%Y%m%d).zip"
+zip -r1 "$ZIP_FILE" ./*
+if [ "$(stat -c%s "$ZIP_FILE")" -gt 1990000000 ]; then
+  split -b 1900M -d --suffix-length=3 "$ZIP_FILE" "${ZIP_FILE}."
+  rm -f "$ZIP_FILE"
+fi
 echo "=== Build Complete: $OUT_DIR ==="
