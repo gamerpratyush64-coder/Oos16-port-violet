@@ -64,7 +64,6 @@ jobs:
           sudo cp -a "$MNT"/. "$OUT"/
           sudo umount "$MNT"
           rmdir "$MNT"
-          sudo chown -R "$(id -u):$(id -g)" "$OUT"
           EOF
           sudo chmod +x /usr/local/bin/extract.erofs
           cat << 'EOF' | sudo tee /usr/local/bin/make_ext4fs > /dev/null
@@ -82,7 +81,7 @@ jobs:
           OUT_IMG="$1"; SRC_DIR="$2"; RAW_IMG="${OUT_IMG}.raw"
           DIR_MB=$(du -sm "$SRC_DIR" | awk '{print $1}')
           REQ_MB=${SIZE%M}
-          FINAL_MB=$(( DIR_MB + 512 ))
+          FINAL_MB=$(( DIR_MB + 128 ))
           if [ "$REQ_MB" -gt "$FINAL_MB" ] 2>/dev/null; then FINAL_MB="$REQ_MB"; fi
           mkdir -p "$(dirname "$OUT_IMG")"
           truncate -s "${FINAL_MB}M" "$RAW_IMG"
@@ -101,7 +100,7 @@ jobs:
       - name: Execute violet OOS 16 porting pipeline
         run: |
           chmod +x scripts/port_violet.sh
-          ./scripts/port_violet.sh
+          sudo -E ./scripts/port_violet.sh
 
       - name: Upload Flashable Zip to GitHub Release
         uses: softprops/action-gh-release@v2
