@@ -13,7 +13,7 @@ if [ -f "$WORK_DIR/base/payload.bin" ]; then
     payload-dumper-go -p vendor,odm,boot,dtbo -o "$WORK_DIR/extracted/base" "$WORK_DIR/base/payload.bin"
 fi
 
-payload-dumper-go -p system,system_ext,product,my_product,my_stock,my_heytap,my_bigball,my_manifest,my_region,my_carrier,my_company \
+payload-dumper-go -p system,system_ext,product,my_product,my_stock,my_heytap,my_bigball,my_manifest,my_region,my_carrier \
     -o "$WORK_DIR/extracted/donor" "$WORK_DIR/donor/payload.bin"
 
 rm -rf "$WORK_DIR/downloads" "$WORK_DIR/donor"
@@ -27,7 +27,7 @@ done
 SYS_ROOT="$WORK_DIR/rootfs/system/system"
 mkdir -p "$SYS_ROOT/oplus"
 
-for mypart in my_product my_stock my_heytap my_bigball my_manifest my_region my_carrier my_company; do
+for mypart in my_product my_stock my_heytap my_bigball my_manifest my_region my_carrier; do
     if [ -f "$WORK_DIR/extracted/donor/${mypart}.img" ]; then
         mkdir -p "$SYS_ROOT/oplus/$mypart"
         extract.erofs -i "$WORK_DIR/extracted/donor/${mypart}.img" -x -o "$SYS_ROOT/oplus/$mypart" || true
