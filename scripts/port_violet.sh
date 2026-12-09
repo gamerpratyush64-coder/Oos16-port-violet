@@ -42,20 +42,29 @@ for p in my_preload my_company my_carrier; do
   rm -rf "$SYS_ROOT/oplus/$p/app"/* "$SYS_ROOT/oplus/$p/priv-app"/* "$SYS_ROOT/oplus/$p/media"/* 2>/dev/null || true
 done
 
-# Note: GameSpace/OplusGames and AOD are intentionally preserved
+# Preserved: SystemUI, Launcher, Settings, GameSpace/OplusGames, AOD, GMS/PlayStore, Dialer/SMS, WebView
 BLOAT_LIST=(
-  "OplusCamera" "HeyTap" "NearMe" "ColorDirect" "OplusBrowser"
-  "KeKeMarket" "FinShellPay" "OplusMail" "ORoaming" "SmartEngine"
-  "AIUnit" "Breeno" "OplusAI" "AIGC" "OCloud" "OplusStore" "OPStore"
-  "GlobalSearch" "KidsSpace" "ZenSpace" "ClonePhone" "Feedback" "LogKit"
-  "Community" "DeviceDiagnostics" "Diagnostics" "Pictorial" "OplusCast"
-  "OShare" "DeepThinker" "Metis" "OplusVideo" "OplusMusic" "DocVault"
-  "MyOnePlus" "RedCable" "Health" "Wallet" "Translate" "VoiceAssistant"
-  "Sketch" "Compass" "LiveWallpaper" "OplusWallpaper" "BackupRestore"
-  "DataMigration" "CarLink" "OCar" "QuickConnect" "Membership" "OplusLens"
-  "OplusAON" "SmartSidebar" "OplusDirac" "OReality" "Dolby" "AudioEffectCenter"
-  "Chrome" "YouTube" "Photos" "Gmail" "Maps" "Drive" "Docs" "Sheets"
-  "Slides" "Videos" "YouTubeMusic" "Velvet" "Meet" "CalendarGoogle" "Keep"
+  "OplusCamera" "OppoGallery2" "OplusGallery" "Gallery" "Photos"
+  "HeyTap" "NearMe" "ColorDirect" "OplusBrowser" "KeKeMarket" "KeKe"
+  "FinShellPay" "OplusMail" "ORoaming" "SmartEngine" "AIUnit" "Breeno"
+  "OplusAI" "AIGC" "AiEngine" "OCloud" "CloudService" "OplusStore"
+  "OPStore" "OnePlusStore" "GlobalSearch" "KidsSpace" "ZenSpace"
+  "ClonePhone" "Feedback" "LogKit" "Community" "OnePlusCommunity"
+  "DeviceDiagnostics" "Diagnostics" "Pictorial" "LockScreenMagazine"
+  "OplusCast" "Screencast" "MultiScreen" "PCConnect" "OShare"
+  "DeepThinker" "Metis" "OplusVideo" "VideoEditor" "Soloop" "OplusMusic"
+  "DocVault" "MyOnePlus" "RedCable" "Health" "Wallet" "Translate"
+  "OplusTranslate" "OplusScan" "VoiceAssistant" "VoiceTrigger"
+  "SpeechAssist" "OplusSpeech" "Sketch" "Compass" "OplusCompass"
+  "ThemeStore" "OplusTheme" "GlobalTheme" "ArtPlus" "LiveWallpaper"
+  "OplusWallpaper" "BackupRestore" "OplusBackup" "DataMigration"
+  "CarLink" "OCar" "SmartDrive" "QuickConnect" "Membership" "OplusLens"
+  "OplusAON" "SmartSidebar" "OplusDirac" "OReality" "Dolby"
+  "AudioEffectCenter" "OplusWeather" "Weather2" "OplusNote" "ColorNote"
+  "OplusCalendar" "SoundRecorder" "OplusRecorder" "OperationManual"
+  "UserGuide" "CustomerService" "SOSHelper" "OplusSOS"
+  "Chrome" "YouTube" "Gmail" "Maps" "Drive" "Docs" "Sheets" "Slides"
+  "Videos" "YouTubeMusic" "Velvet" "Meet" "CalendarGoogle" "Keep"
   "FilesByGoogle" "Lens" "Wellbeing" "AndroidAuto" "TalkBack"
   "PersonalSafety" "SpeechServicesByGoogle" "SafetyHub" "GoogleRestore"
   "AndroidSwitch" "Turbo" "DeviceHealthServices" "Netflix" "Facebook"
@@ -68,8 +77,8 @@ for app in "${BLOAT_LIST[@]}"; do
   find "$WORK_DIR/rootfs/system_ext" -maxdepth 4 -type d -iname "*${app}*" -exec rm -rf {} + 2>/dev/null || true
 done
 
-# Remove heavy demo videos (>5MB) and standalone AI model blobs
-find "$SYS_ROOT/oplus" "$WORK_DIR/rootfs/system_ext" -type f \( -name "*.mp4" -o -name "*.webm" \) -size +5M -delete 2>/dev/null || true
+# Remove heavy media/demo videos (>2MB) and standalone on-device AI model blobs
+find "$SYS_ROOT/oplus" "$WORK_DIR/rootfs/system_ext" -type f \( -name "*.mp4" -o -name "*.webm" \) -size +2M -delete 2>/dev/null || true
 find "$SYS_ROOT/oplus" -type f \( -name "*.tflite" -o -name "*.onnx" -o -name "*.mnn" -o -name "*.gguf" \) -delete 2>/dev/null || true
 
 # Strip prebuilt oat/ caches ONLY when classes.dex exists inside the APK
@@ -83,8 +92,8 @@ done
 
 echo "--- Rootfs sizes after debloat ---"
 du -sh "$WORK_DIR/rootfs/system" "$WORK_DIR/rootfs/system_ext" "$WORK_DIR/rootfs/product" 2>/dev/null || true
-echo "--- Top 25 largest directories ---"
-du -h --max-depth=3 "$SYS_ROOT/oplus" "$WORK_DIR/rootfs/system_ext" 2>/dev/null | sort -hr | head -n 25 || true
+echo "--- Top 20 largest remaining app folders ---"
+du -sh "$SYS_ROOT/oplus/my_stock/priv-app"/* "$SYS_ROOT/oplus/my_stock/app"/* "$SYS_ROOT/oplus/my_product/priv-app"/* "$SYS_ROOT/oplus/my_product/app"/* "$WORK_DIR/rootfs/system_ext/priv-app"/* "$WORK_DIR/rootfs/system_ext/app"/* 2>/dev/null | sort -hr 2>/dev/null | head -n 20 || true
 
 echo "=== 4. Injecting violet hardware configs & init bind-mounts ==="
 cp device_violet/init.oplus_violet.rc "$SYS_ROOT/etc/init/init.oplus_violet.rc"
@@ -280,24 +289,133 @@ set -e
 echo "=== 6. Auto-detecting violet FS & repacking system, system_ext, product ==="
 chmod 0644 "$SYS_ROOT/framework/services.jar" "$SYS_ROOT/framework/oplus-framework.jar" 2>/dev/null || true
 
-USE_EROFS=0
-if file "$WORK_DIR/extracted/base/system.img" 2>/dev/null | grep -qi "erofs"; then
-  USE_EROFS=1
-elif [ -f "$WORK_DIR/extracted/base/vendor.img" ]; then
+KERNEL_EROFS=$(python3 - "$WORK_DIR/extracted/base/boot.img" << 'EOF_KCHECK'
+import os, subprocess, sys, zlib
+
+bt = sys.argv[1]
+if not os.path.isfile(bt):
+    print("0")
+    sys.exit(0)
+
+data = open(bt, "rb").read()
+needles = [b"erofs_fill_super", b"erofs_read_superblock", b"erofs_get_meta_page", b"CONFIG_EROFS_FS=y"]
+
+def has_erofs(buf):
+    return any(n in buf for n in needles)
+
+if has_erofs(data):
+    print("1")
+    sys.exit(0)
+
+# Scan embedded gzip streams (Image.gz-dtb)
+pos = 0
+while True:
+    idx = data.find(b"\x1f\x8b\x08", pos)
+    if idx == -1:
+        break
+    try:
+        dec = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(data[idx:])
+        if len(dec) > 100000 and has_erofs(dec):
+            print("1")
+            sys.exit(0)
+    except Exception:
+        pass
+    pos = idx + 3
+
+# Scan embedded LZ4 streams (Image.lz4-dtb)
+for magic in (b"\x02\x21\x4c\x18", b"\x04\x22\x4d\x18"):
+    pos = 0
+    while True:
+        idx = data.find(magic, pos)
+        if idx == -1:
+            break
+        try:
+            p = subprocess.run(["lz4", "-dc"], input=data[idx:], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            if len(p.stdout) > 100000 and has_erofs(p.stdout):
+                print("1")
+                sys.exit(0)
+        except Exception:
+            pass
+        pos = idx + 4
+
+print("0")
+EOF_KCHECK
+)
+
+# Inspect vendor.img fstab (extracting vendor temporarily from base payload.bin if needed)
+VENDOR_IMG="$WORK_DIR/extracted/base/vendor.img"
+TEMP_VENDOR_DIR=""
+if [ ! -f "$VENDOR_IMG" ] && [ -f "$WORK_DIR/base/payload.bin" ] && command -v payload-dumper-go >/dev/null 2>&1; then
+  TEMP_VENDOR_DIR=$(mktemp -d)
+  payload-dumper-go -p vendor -o "$TEMP_VENDOR_DIR" "$WORK_DIR/base/payload.bin" >/dev/null 2>&1 || true
+  [ -f "$TEMP_VENDOR_DIR/vendor.img" ] && VENDOR_IMG="$TEMP_VENDOR_DIR/vendor.img"
+fi
+
+FSTAB_EROFS=0
+if [ -f "$VENDOR_IMG" ]; then
   V_MNT=$(mktemp -d)
-  if mount -o ro,loop "$WORK_DIR/extracted/base/vendor.img" "$V_MNT" 2>/dev/null; then
-    grep -rqi "erofs" "$V_MNT/etc/fstab"* 2>/dev/null && USE_EROFS=1
+  if mount -o ro,loop "$VENDOR_IMG" "$V_MNT" 2>/dev/null; then
+    grep -rqi "erofs" "$V_MNT/etc/fstab"* 2>/dev/null && FSTAB_EROFS=1
     umount "$V_MNT" || true
   fi
   rmdir "$V_MNT" || true
 fi
-echo "Detected violet base filesystem: USE_EROFS=$USE_EROFS"
+
+USE_EROFS=0
+if [ "$KERNEL_EROFS" -eq 1 ] && command -v mkfs.erofs >/dev/null 2>&1; then
+  if [ "$FSTAB_EROFS" -eq 1 ]; then
+    USE_EROFS=1
+    echo "Kernel AND vendor fstab already support EROFS -> USE_EROFS=1"
+  elif [ -f "$VENDOR_IMG" ] && ! file "$VENDOR_IMG" 2>/dev/null | grep -qi "erofs"; then
+    echo "Kernel supports EROFS; patching vendor.img fstab in-place to allow erofs mounts..."
+    cp "$VENDOR_IMG" "$WORK_DIR/extracted/base/vendor.img"
+    VENDOR_PATCH="$WORK_DIR/extracted/base/vendor.img"
+    RC=0; e2fsck -fy -E unshare_blocks "$VENDOR_PATCH" >/dev/null 2>&1 || RC=$?
+    V_MNT=$(mktemp -d)
+    if mount -o rw,loop "$VENDOR_PATCH" "$V_MNT" 2>/dev/null; then
+      python3 - "$V_MNT/etc" << 'EOF_FSTAB'
+import glob, os, sys
+
+etc_dir = sys.argv[1]
+patched = 0
+for path in glob.glob(os.path.join(etc_dir, "fstab*")):
+    if not os.path.isfile(path):
+        continue
+    lines = open(path, "r", errors="ignore").readlines()
+    new_lines = []
+    changed = False
+    for ln in lines:
+        parts = ln.split()
+        if len(parts) >= 4 and parts[0] in ("system", "system_ext", "product") and parts[2] == "ext4":
+            erofs_ln = ln.replace("\text4\t", "\terofs\t", 1).replace(" ext4 ", " erofs ", 1)
+            erofs_ln = erofs_ln.replace("barrier=1,", "").replace(",barrier=1", "").replace("discard,", "").replace(",discard", "")
+            if erofs_ln != ln:
+                new_lines.append(erofs_ln)
+                changed = True
+        new_lines.append(ln)
+    if changed:
+        open(path, "w").writelines(new_lines)
+        patched += 1
+print(f"Patched {patched} vendor fstab file(s) for EROFS support.")
+EOF_FSTAB
+      umount "$V_MNT" || true
+      USE_EROFS=1
+    else
+      rm -f "$VENDOR_PATCH"
+    fi
+    rmdir "$V_MNT" || true
+  fi
+fi
+[ -n "$TEMP_VENDOR_DIR" ] && rm -rf "$TEMP_VENDOR_DIR"
+echo "Detected violet FS config: KERNEL_EROFS=$KERNEL_EROFS FSTAB_EROFS=$FSTAB_EROFS USE_EROFS=$USE_EROFS"
 
 repack_img() {
   local label="$1" out_img="$2" src_dir="$3"
   rm -f "$out_img"
   if [ "$USE_EROFS" -eq 1 ] && command -v mkfs.erofs >/dev/null 2>&1; then
-    mkfs.erofs -zlz4hc "$out_img" "$src_dir" || mkfs.erofs "$out_img" "$src_dir"
+    mkfs.erofs -zlz4hc,9 -T 1230768000 "$out_img" "$src_dir" \
+      || mkfs.erofs -zlz4hc "$out_img" "$src_dir" \
+      || mkfs.erofs "$out_img" "$src_dir"
   else
     make_ext4fs -l 1024M -a "$label" "$out_img" "$src_dir"
   fi
@@ -369,6 +487,14 @@ for part in system system_ext product vendor odm; do
   fi
 done
 echo "Total dynamic super footprint: ${TOTAL_SUPER_MB} MB (violet super limit ~5600 MB)"
+# --- Size safety gate ---
+MAX_SUPER_MB=4500
+[ -f "$WORK_DIR/flashable/vendor.img" ] && MAX_SUPER_MB=5500
+if [ "$TOTAL_SUPER_MB" -gt "$MAX_SUPER_MB" ]; then
+  echo "ERROR: Total dynamic super footprint (${TOTAL_SUPER_MB} MB) exceeds safe violet limit (${MAX_SUPER_MB} MB)."
+  echo "Stopping before zip/upload so you do not download an unflashable build."
+  exit 1
+fi
 ls -lh "$WORK_DIR/flashable/"*.img
 
 cat << 'EOF_UB' > "$WORK_DIR/flashable/META-INF/com/google/android/update-binary"
