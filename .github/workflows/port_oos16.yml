@@ -33,7 +33,7 @@ jobs:
       - name: Install porting dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y aria2 p7zip-full zip unzip python3 openjdk-17-jre-headless erofs-utils android-sdk-ext4-utils android-sdk-libsparse-utils brotli
+          sudo apt-get install -y aria2 p7zip-full zip unzip python3 openjdk-17-jre-headless erofs-utils android-sdk-libsparse-utils brotli
 
           PDG_URL=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" https://api.github.com/repos/ssut/payload-dumper-go/releases/latest | grep -oE "https://[^\" ]*linux_amd64\\.tar\\.gz" | head -n 1)
           wget -q "$PDG_URL" -O payload-dumper-go.tar.gz
@@ -51,6 +51,24 @@ jobs:
           tar -xzf erofs-utils.pkg -C erofs_bin 2>/dev/null || unzip -q erofs-utils.pkg -d erofs_bin
           find erofs_bin -type f -name "extract.erofs" -exec sudo cp {} /usr/local/bin/extract.erofs \;
           sudo chmod +x /usr/local/bin/extract.erofs
+          cat << 'EOF' | sudo tee /usr/local/bin/make_ext4fs > /dev/null
+          #!/usr/bin/env bash
+          set -e
+          SPARSE=0; SIZE=""; MOUNT=""
+          while [[ $# -gt 0 ]]; do
+            case "$1" in
+              -s) SPARSE=1; shift ;;
+              -l) SIZE="$2"; shift 2 ;;
+              -a) MOUNT="$2"; shift 2 ;;
+              *) break ;;
+            esac
+          done
+          OUT_IMG="$1"; SRC_DIR="$2"; RAW_IMG="${OUT_IMG}.raw"
+          truncate -s "$SIZE" "$RAW_IMG"
+          mkfs.ext4 -F -t ext4 -b 4096 -L "$MOUNT" -d "$SRC_DIR" "$RAW_IMG"
+          if [ "$SPARSE" -eq 1 ]; then img2simg "$RAW_IMG" "$OUT_IMG" && rm -f "$RAW_IMG"; else mv "$RAW_IMG" "$OUT_IMG"; fi
+          EOF
+          sudo chmod +x /usr/local/bin/make_ext4fs
           which extract.erofs make_ext4fs
 
       - name: Download Base and Donor ROMs
