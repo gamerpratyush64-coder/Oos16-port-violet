@@ -27,7 +27,6 @@ jobs:
       - name: Free up runner disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force || true
           df -h
 
       - name: Install porting dependencies
@@ -96,10 +95,8 @@ jobs:
       - name: Download Base and Donor ROMs
         run: |
           mkdir -p work/downloads
+          aria2c -x16 -s16 -k1M "${{ inputs.donor_rom_url }}" -d work/downloads -o donor.zip
           aria2c -x1 -s1 -k1M "${{ inputs.base_rom_url }}" -d work/downloads -o base.zip
-          FRESH_DONOR=$(curl -s -H "User-Agent: Oxygen_updater_6.7.6" "https://oxygenupdater.com/api/v2.9/mostRecentUpdateData/137/2" | jq -r '.download_url // empty')
-          DONOR_URL="${FRESH_DONOR:-${{ inputs.donor_rom_url }}}"
-          aria2c -x16 -s16 -k1M "$DONOR_URL" -d work/downloads -o donor.zip
 
       - name: Execute violet OOS 16 porting pipeline
         run: |
