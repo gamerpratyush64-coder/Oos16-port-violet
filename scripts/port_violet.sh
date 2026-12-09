@@ -9,9 +9,73 @@ echo "=== 1. Extracting Base (violet) and Donor (OOS 16) payloads ==="
 unzip -q "$WORK_DIR/downloads/base.zip" -d "$WORK_DIR/base"
 unzip -q "$WORK_DIR/downloads/donor.zip" -d "$WORK_DIR/donor"
 
+mkdir -p "$WORK_DIR/extracted/base"
+echo "--- Base zip contents ---"
+ls -la "$WORK_DIR/base"
+
 if [ -f "$WORK_DIR/base/payload.bin" ]; then
-    payload-dumper-go -p vendor,odm,boot,dtbo -o "$WORK_DIR/extracted/base" "$WORK_DIR/base/payload.bin"
+  echo "Detected payload.bin in base.zip; extracting violet base partitions..."
+  for bp in vendor odm boot dtbo vbmeta system system_ext product; do
+    payload-dumper-go -p "$bp" -o "$WORK_DIR/extracted/base" "$WORK_DIR/base/payload.bin" 2>/dev/null || true
+  done
+else
+  echo "Detected A-only / brotli OTA layout in base.zip; unpacking images..."
+  for img in boot.img dtbo.img vbmeta.img vbmeta_system.img vendor.img odm.img; do
+    found=$(find "$WORK_DIR/base" -maxdepth 3 -type f -name "$img" | head -n 1)
+    [ -n "$found" ] && cp -f "$found" "$WORK_DIR/extracted/base/$img"
+  done
+  for bp in vendor odm system system_ext product; do
+    if [ -f "$WORK_DIR/base/${bp}.new.dat.br" ]; then
+      brotli -d -f "$WORK_DIR/base/${bp}.new.dat.br" -o "$WORK_DIR/base/${bp}.new.dat"
+    fi
+    if [ -f "$WORK_DIR/base/${bp}.new.dat" ] && [ -f "$WORK_DIR/base/${bp}.transfer.list" ]; then
+      echo "  [+] Converting ${bp}.new.dat -> ${bp}.img"
+      python3 - "$WORK_DIR/base/${bp}.transfer.list" "$WORK_DIR/base/${bp}.new.dat" "$WORK_DIR/extracted/base/${bp}.img" << 'EOF_SDAT'
+import sys
+tl_path, dat_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+BS = 4096
+def rset(s):
+    v = [int(x) for x in s.split(",")]
+    return [(v[i], v[i + 1]) for i in range(1, len(v), 2)]
+with open(tl_path, "r") as f:
+    ver = int(f.readline().strip())
+    _nb = int(f.readline().strip())
+    if ver >= 2:
+        f.readline(); f.readline()
+    cmds, max_blk = [], 0
+    for ln in f:
+        p = ln.strip().split(" ")
+        if len(p) >= 2 and p[0] in ("new", "erase", "zero"):
+            rs = rset(p[1])
+            for b, e in rs:
+                if e > max_blk: max_blk = e
+            if p[0] == "new":
+                cmds.append(rs)
+with open(dat_path, "rb") as dat, open(out_path, "wb") as out:
+    for rs in cmds:
+        for b, e in rs:
+            out.seek(b * BS)
+            rem = (e - b) * BS
+            while rem > 0:
+                buf = dat.read(min(rem, 4194304))
+                if not buf: break
+                out.write(buf); rem -= len(buf)
+    out.truncate(max_blk * BS)
+EOF_SDAT
+      rm -f "$WORK_DIR/base/${bp}.new.dat"
+    fi
+  done
 fi
+
+# Convert any sparse base images to raw so loop mounts & streaming dd work
+for fimg in "$WORK_DIR/extracted/base/"*.img; do
+  [ -f "$fimg" ] || continue
+  if file "$fimg" 2>/dev/null | grep -qi "Android sparse"; then
+    simg2img "$fimg" "${fimg}.raw" && mv "${fimg}.raw" "$fimg"
+  fi
+done
+echo "--- Extracted violet base images ---"
+ls -lh "$WORK_DIR/extracted/base/"
 
 payload-dumper-go -p system,system_ext,product,my_product,my_stock,my_heytap,my_bigball,my_manifest,my_region,my_carrier \
     -o "$WORK_DIR/extracted/donor" "$WORK_DIR/donor/payload.bin"
@@ -44,7 +108,7 @@ done
 
 # Preserved: SystemUI, Launcher, Settings, GameSpace/OplusGames, AOD, GMS/PlayStore, Dialer/SMS, WebView
 BLOAT_LIST=(
-  "OplusCamera" "OppoGallery2" "OplusGallery" "Gallery" "Photos"
+  "OplusCamera" "LinkToWindows" "YourPhone" "Instant" "OplusInstant" "QuickApp" "OppoGallery2" "OplusGallery" "Gallery" "Photos"
   "HeyTap" "NearMe" "ColorDirect" "OplusBrowser" "KeKeMarket" "KeKe"
   "FinShellPay" "OplusMail" "ORoaming" "SmartEngine" "AIUnit" "Breeno"
   "OplusAI" "AIGC" "AiEngine" "OCloud" "CloudService" "OplusStore"
@@ -370,7 +434,9 @@ if [ "$KERNEL_EROFS" -eq 1 ] && command -v mkfs.erofs >/dev/null 2>&1; then
     echo "Kernel supports EROFS; patching vendor.img fstab in-place to allow erofs mounts..."
     cp "$VENDOR_IMG" "$WORK_DIR/extracted/base/vendor.img"
     VENDOR_PATCH="$WORK_DIR/extracted/base/vendor.img"
+    truncate -s +16M "$VENDOR_PATCH"
     RC=0; e2fsck -fy -E unshare_blocks "$VENDOR_PATCH" >/dev/null 2>&1 || RC=$?
+    resize2fs "$VENDOR_PATCH" >/dev/null 2>&1 || true
     V_MNT=$(mktemp -d)
     if mount -o rw,loop "$VENDOR_PATCH" "$V_MNT" 2>/dev/null; then
       python3 - "$V_MNT/etc" << 'EOF_FSTAB'
@@ -399,6 +465,10 @@ for path in glob.glob(os.path.join(etc_dir, "fstab*")):
 print(f"Patched {patched} vendor fstab file(s) for EROFS support.")
 EOF_FSTAB
       umount "$V_MNT" || true
+      RC=0; e2fsck -fy "$VENDOR_PATCH" >/dev/null 2>&1 || RC=$?
+      resize2fs -M "$VENDOR_PATCH" >/dev/null 2>&1 || true
+      VBLKS=$(dumpe2fs -h "$VENDOR_PATCH" 2>/dev/null | awk '/^Block count:/ {print $3}')
+      [ -n "$VBLKS" ] && truncate -s "$(( VBLKS * 4096 ))" "$VENDOR_PATCH"
       USE_EROFS=1
     else
       rm -f "$VENDOR_PATCH"

@@ -80,13 +80,20 @@ jobs:
           done
           OUT_IMG="$1"; SRC_DIR="$2"; RAW_IMG="${OUT_IMG}.raw"
           DIR_MB=$(du -sm "$SRC_DIR" | awk '{print $1}')
-          STAGE_MB=$(( DIR_MB + (DIR_MB / 4) + 256 ))
+          INODES=$(( $(find "$SRC_DIR" | wc -l) + 2048 ))
           mkdir -p "$(dirname "$OUT_IMG")"
-          rm -f "$RAW_IMG"
-          truncate -s "${STAGE_MB}M" "$RAW_IMG"
-          mkfs.ext4 -F -t ext4 -b 4096 -m 0 -O ^has_journal -L "$MOUNT" -d "$SRC_DIR" "$RAW_IMG"
+          BUILT=0
+          for PCT in 6 12 20 30; do
+            STAGE_MB=$(( DIR_MB + (DIR_MB * PCT / 100) + 48 ))
+            rm -f "$RAW_IMG"
+            truncate -s "${STAGE_MB}M" "$RAW_IMG"
+            if mkfs.ext4 -F -t ext4 -b 4096 -N "$INODES" -m 0 -O ^has_journal -L "$MOUNT" -d "$SRC_DIR" "$RAW_IMG"; then
+              BUILT=1; break
+            fi
+          done
+          [ "$BUILT" -eq 1 ] || { echo "mkfs.ext4 failed for $MOUNT"; exit 1; }
           RC=0; e2fsck -fy "$RAW_IMG" || RC=$?; [ "$RC" -le 2 ]
-          resize2fs -M "$RAW_IMG"
+          resize2fs -M "$RAW_IMG" || true
           BLOCKS=$(dumpe2fs -h "$RAW_IMG" 2>/dev/null | awk '/^Block count:/ {print $3}')
           [ -n "$BLOCKS" ] && truncate -s "$(( BLOCKS * 4096 ))" "$RAW_IMG"
           if [ "$SPARSE" -eq 1 ]; then img2simg "$RAW_IMG" "$OUT_IMG" && rm -f "$RAW_IMG"; else mv "$RAW_IMG" "$OUT_IMG"; fi
