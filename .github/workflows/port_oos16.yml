@@ -45,10 +45,12 @@ jobs:
           sudo wget -q "$APKTOOL_JAR" -O /usr/local/bin/apktool.jar
           sudo chmod +x /usr/local/bin/apktool /usr/local/bin/apktool.jar
 
-          EROFS_URL=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" https://api.github.com/repos/sekaiacg/erofs-utils/releases/latest | grep -oE "https://[^\" ]*Linux_x86_64[^\" ]*" | head -n 1)
-          wget -q "$EROFS_URL" -O erofs-utils.pkg
-          mkdir -p erofs_bin
-          tar -xzf erofs-utils.pkg -C erofs_bin 2>/dev/null || unzip -q erofs-utils.pkg -d erofs_bin
+          EROFS_URL=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" https://api.github.com/repos/sekaiacg/erofs-utils/releases | grep -ioE "https://[^\" ]*linux[^\" ]*(x86_64|amd64)[^\" ]*\.(zip|tar\.gz|7z)" | head -n 1)
+          echo "Downloading erofs-utils: $EROFS_URL"
+          test -n "$EROFS_URL"
+          wget "$EROFS_URL" -O erofs-utils.pkg
+          rm -rf erofs_bin && mkdir -p erofs_bin
+          tar -xf erofs-utils.pkg -C erofs_bin 2>/dev/null || 7z x -y erofs-utils.pkg -oerofs_bin >/dev/null
           find erofs_bin -type f -name "extract.erofs" -exec sudo cp {} /usr/local/bin/extract.erofs \;
           sudo chmod +x /usr/local/bin/extract.erofs
           cat << 'EOF' | sudo tee /usr/local/bin/make_ext4fs > /dev/null
@@ -74,7 +76,7 @@ jobs:
       - name: Download Base and Donor ROMs
         run: |
           mkdir -p work/downloads
-          aria2c -x16 -s16 -k1M "${{ inputs.base_rom_url }}" -d work/downloads -o base.zip
+          aria2c -x1 -s1 -k1M "${{ inputs.base_rom_url }}" -d work/downloads -o base.zip
           aria2c -x16 -s16 -k1M "${{ inputs.donor_rom_url }}" -d work/downloads -o donor.zip
 
       - name: Execute violet OOS 16 porting pipeline
