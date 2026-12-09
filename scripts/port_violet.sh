@@ -37,31 +37,52 @@ done
 rm -rf "$WORK_DIR/extracted/donor"
 
 echo "=== 3. Debloating OPLUS apps for violet 4GB RAM / 64GB Storage ==="
-# Remove third-party preloads (can be installed from Play Store onto /data)
-rm -rf "$SYS_ROOT/oplus"/*/del-app/* 2>/dev/null || true
+find "$SYS_ROOT/oplus" "$WORK_DIR/rootfs/product" "$WORK_DIR/rootfs/system_ext" -type d -name "del-app" -exec rm -rf {} + 2>/dev/null || true
+for p in my_preload my_company my_carrier; do
+  rm -rf "$SYS_ROOT/oplus/$p/app"/* "$SYS_ROOT/oplus/$p/priv-app"/* "$SYS_ROOT/oplus/$p/media"/* 2>/dev/null || true
+done
 
 BLOAT_LIST=(
-  "OplusCamera" "HeyTapCloud" "OplusBrowser" "GameSpace" "OplusGames"
-  "KeKeMarket" "FinShellPay" "OplusMail" "ORoaming" "SmartEngine" "AIUnit"
-  "Breeno" "OplusAI" "AIGC" "OCloud" "OplusStore" "OPStore" "GlobalSearch"
-  "KidsSpace" "ZenSpace" "ClonePhone" "Feedback" "LogKit" "Community"
-  "Chrome" "YouTube" "Photos" "Gmail" "Maps" "Drive" "Docs" "Sheets"
-  "Slides" "Videos" "YouTubeMusic" "Velvet" "Meet" "CalendarGoogle" "Keep"
-  "FilesByGoogle" "Lens" "Wellbeing" "AndroidAuto" "TalkBack"
-  "PersonalSafety" "SpeechServicesByGoogle" "Netflix" "Facebook"
-  "Instagram" "LinkedIn" "Amazon" "Flipkart" "Snapchat" "Spotify"
-  "PhonePe" "WPS"
+  "OplusCamera" "HeyTap" "NearMe" "ColorDirect" "OplusBrowser" "GameSpace"
+  "OplusGames" "KeKeMarket" "FinShellPay" "OplusMail" "ORoaming" "SmartEngine"
+  "AIUnit" "Breeno" "OplusAI" "AIGC" "OCloud" "OplusStore" "OPStore"
+  "GlobalSearch" "KidsSpace" "ZenSpace" "ClonePhone" "Feedback" "LogKit"
+  "Community" "DeviceDiagnostics" "Diagnostics" "Pictorial" "OplusCast"
+  "OShare" "DeepThinker" "Metis" "OplusVideo" "OplusMusic" "DocVault"
+  "MyOnePlus" "RedCable" "Health" "Wallet" "Translate" "VoiceAssistant"
+  "Sketch" "Compass" "LiveWallpaper" "OplusWallpaper" "BackupRestore"
+  "DataMigration" "CarLink" "OCar" "QuickConnect" "Membership" "OplusLens"
+  "OplusAON" "SmartSidebar" "Chrome" "YouTube" "Photos" "Gmail" "Maps"
+  "Drive" "Docs" "Sheets" "Slides" "Videos" "YouTubeMusic" "Velvet" "Meet"
+  "CalendarGoogle" "Keep" "FilesByGoogle" "Lens" "Wellbeing" "AndroidAuto"
+  "TalkBack" "PersonalSafety" "SpeechServicesByGoogle" "SafetyHub"
+  "GoogleRestore" "AndroidSwitch" "Turbo" "DeviceHealthServices" "Netflix"
+  "Facebook" "Instagram" "LinkedIn" "Amazon" "Flipkart" "Snapchat"
+  "Spotify" "PhonePe" "WPS"
 )
 for app in "${BLOAT_LIST[@]}"; do
   find "$SYS_ROOT/oplus" -maxdepth 4 -type d -iname "*${app}*" -exec rm -rf {} + 2>/dev/null || true
   find "$WORK_DIR/rootfs/product" -maxdepth 4 -type d -iname "*${app}*" -exec rm -rf {} + 2>/dev/null || true
   find "$WORK_DIR/rootfs/system_ext" -maxdepth 4 -type d -iname "*${app}*" -exec rm -rf {} + 2>/dev/null || true
 done
-# Trim oversized demo videos / live wallpapers (>10MB)
-find "$SYS_ROOT/oplus" -type f -name "*.mp4" -size +10M -delete 2>/dev/null || true
+
+# Remove heavy demo videos (>5MB) and standalone on-device AI model blobs
+find "$SYS_ROOT/oplus" "$WORK_DIR/rootfs/system_ext" -type f \( -name "*.mp4" -o -name "*.webm" \) -size +5M -delete 2>/dev/null || true
+find "$SYS_ROOT/oplus" -type f \( -name "*.tflite" -o -name "*.onnx" -o -name "*.mnn" -o -name "*.gguf" \) -delete 2>/dev/null || true
+
+# Safely strip prebuilt oat/ caches ONLY when classes.dex is inside the APK
+find "$WORK_DIR/rootfs/system" "$WORK_DIR/rootfs/system_ext" "$WORK_DIR/rootfs/product" -type d -name "oat" 2>/dev/null | while read -r oatdir; do
+  appdir=$(dirname "$oatdir")
+  apk=$(find "$appdir" -maxdepth 1 -type f -name "*.apk" | head -n 1)
+  if [ -n "$apk" ] && unzip -l "$apk" 2>/dev/null | grep -q "classes\.dex"; then
+    rm -rf "$oatdir"
+  fi
+done
 
 echo "--- Rootfs sizes after debloat ---"
 du -sh "$WORK_DIR/rootfs/system" "$WORK_DIR/rootfs/system_ext" "$WORK_DIR/rootfs/product" 2>/dev/null || true
+echo "--- Top 25 largest directories ---"
+du -h --max-depth=3 "$SYS_ROOT/oplus" "$WORK_DIR/rootfs/system_ext" 2>/dev/null | sort -hr | head -n 25 || true
 
 echo "=== 4. Injecting violet hardware configs & init bind-mounts ==="
 cp device_violet/init.oplus_violet.rc "$SYS_ROOT/etc/init/init.oplus_violet.rc"

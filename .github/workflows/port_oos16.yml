@@ -80,12 +80,15 @@ jobs:
           done
           OUT_IMG="$1"; SRC_DIR="$2"; RAW_IMG="${OUT_IMG}.raw"
           DIR_MB=$(du -sm "$SRC_DIR" | awk '{print $1}')
-          REQ_MB=${SIZE%M}
-          FINAL_MB=$(( DIR_MB + 128 ))
-          if [ "$REQ_MB" -gt "$FINAL_MB" ] 2>/dev/null; then FINAL_MB="$REQ_MB"; fi
+          STAGE_MB=$(( DIR_MB + (DIR_MB / 4) + 256 ))
           mkdir -p "$(dirname "$OUT_IMG")"
-          truncate -s "${FINAL_MB}M" "$RAW_IMG"
-          mkfs.ext4 -F -t ext4 -b 4096 -L "$MOUNT" -d "$SRC_DIR" "$RAW_IMG"
+          rm -f "$RAW_IMG"
+          truncate -s "${STAGE_MB}M" "$RAW_IMG"
+          mkfs.ext4 -F -t ext4 -b 4096 -m 0 -O ^has_journal -L "$MOUNT" -d "$SRC_DIR" "$RAW_IMG"
+          RC=0; e2fsck -fy "$RAW_IMG" || RC=$?; [ "$RC" -le 2 ]
+          resize2fs -M "$RAW_IMG"
+          BLOCKS=$(dumpe2fs -h "$RAW_IMG" 2>/dev/null | awk '/^Block count:/ {print $3}')
+          [ -n "$BLOCKS" ] && truncate -s "$(( BLOCKS * 4096 ))" "$RAW_IMG"
           if [ "$SPARSE" -eq 1 ]; then img2simg "$RAW_IMG" "$OUT_IMG" && rm -f "$RAW_IMG"; else mv "$RAW_IMG" "$OUT_IMG"; fi
           EOF
           sudo chmod +x /usr/local/bin/make_ext4fs
