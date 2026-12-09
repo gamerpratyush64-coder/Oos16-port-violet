@@ -45,13 +45,28 @@ jobs:
           sudo wget -q "$APKTOOL_JAR" -O /usr/local/bin/apktool.jar
           sudo chmod +x /usr/local/bin/apktool /usr/local/bin/apktool.jar
 
-          EROFS_URL=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" https://api.github.com/repos/sekaiacg/erofs-utils/releases | grep -ioE "https://[^\" ]*linux[^\" ]*(x86_64|amd64)[^\" ]*\.(zip|tar\.gz|7z)" | head -n 1)
-          echo "Downloading erofs-utils: $EROFS_URL"
-          test -n "$EROFS_URL"
-          wget "$EROFS_URL" -O erofs-utils.pkg
-          rm -rf erofs_bin && mkdir -p erofs_bin
-          tar -xf erofs-utils.pkg -C erofs_bin 2>/dev/null || 7z x -y erofs-utils.pkg -oerofs_bin >/dev/null
-          find erofs_bin -type f -name "extract.erofs" -exec sudo cp {} /usr/local/bin/extract.erofs \;
+          cat << 'EOF' | sudo tee /usr/local/bin/extract.erofs > /dev/null
+          #!/usr/bin/env bash
+          set -e
+          IMG=""; OUT=""
+          while [[ $# -gt 0 ]]; do
+            case "$1" in
+              -i) IMG="$2"; shift 2 ;;
+              -o) OUT="$2"; shift 2 ;;
+              -x) shift ;;
+              *) shift ;;
+            esac
+          done
+          [ -f "$IMG" ] || exit 0
+          mkdir -p "$OUT"
+          MNT=$(mktemp -d)
+          sudo modprobe erofs || true
+          sudo mount -o ro,loop "$IMG" "$MNT"
+          sudo cp -a "$MNT"/. "$OUT"/
+          sudo umount "$MNT"
+          rmdir "$MNT"
+          sudo chown -R "$(id -u):$(id -g)" "$OUT"
+          EOF
           sudo chmod +x /usr/local/bin/extract.erofs
           cat << 'EOF' | sudo tee /usr/local/bin/make_ext4fs > /dev/null
           #!/usr/bin/env bash
