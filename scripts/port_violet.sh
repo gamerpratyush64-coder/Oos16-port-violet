@@ -42,8 +42,10 @@ for p in my_preload my_company my_carrier; do
   rm -rf "$SYS_ROOT/oplus/$p/app"/* "$SYS_ROOT/oplus/$p/priv-app"/* "$SYS_ROOT/oplus/$p/media"/* 2>/dev/null || true
 done
 
+# Note: GameSpace/OplusGames and AOD are intentionally preserved
 BLOAT_LIST=(
-  "OplusCamera" "HeyTap" "NearMe" "ColorDirect" "OplusBrowser" "KeKeMarket" "FinShellPay" "OplusMail" "ORoaming" "SmartEngine"
+  "OplusCamera" "HeyTap" "NearMe" "ColorDirect" "OplusBrowser"
+  "KeKeMarket" "FinShellPay" "OplusMail" "ORoaming" "SmartEngine"
   "AIUnit" "Breeno" "OplusAI" "AIGC" "OCloud" "OplusStore" "OPStore"
   "GlobalSearch" "KidsSpace" "ZenSpace" "ClonePhone" "Feedback" "LogKit"
   "Community" "DeviceDiagnostics" "Diagnostics" "Pictorial" "OplusCast"
@@ -51,13 +53,14 @@ BLOAT_LIST=(
   "MyOnePlus" "RedCable" "Health" "Wallet" "Translate" "VoiceAssistant"
   "Sketch" "Compass" "LiveWallpaper" "OplusWallpaper" "BackupRestore"
   "DataMigration" "CarLink" "OCar" "QuickConnect" "Membership" "OplusLens"
-  "OplusAON" "SmartSidebar" "Chrome" "YouTube" "Photos" "Gmail" "Maps"
-  "Drive" "Docs" "Sheets" "Slides" "Videos" "YouTubeMusic" "Velvet" "Meet"
-  "CalendarGoogle" "Keep" "FilesByGoogle" "Lens" "Wellbeing" "AndroidAuto"
-  "TalkBack" "PersonalSafety" "SpeechServicesByGoogle" "SafetyHub"
-  "GoogleRestore" "AndroidSwitch" "Turbo" "DeviceHealthServices" "Netflix"
-  "Facebook" "Instagram" "LinkedIn" "Amazon" "Flipkart" "Snapchat"
-  "Spotify" "PhonePe" "WPS"
+  "OplusAON" "SmartSidebar" "OplusDirac" "OReality" "Dolby" "AudioEffectCenter"
+  "Chrome" "YouTube" "Photos" "Gmail" "Maps" "Drive" "Docs" "Sheets"
+  "Slides" "Videos" "YouTubeMusic" "Velvet" "Meet" "CalendarGoogle" "Keep"
+  "FilesByGoogle" "Lens" "Wellbeing" "AndroidAuto" "TalkBack"
+  "PersonalSafety" "SpeechServicesByGoogle" "SafetyHub" "GoogleRestore"
+  "AndroidSwitch" "Turbo" "DeviceHealthServices" "Netflix" "Facebook"
+  "Instagram" "LinkedIn" "Amazon" "Flipkart" "Snapchat" "Spotify"
+  "PhonePe" "WPS"
 )
 for app in "${BLOAT_LIST[@]}"; do
   find "$SYS_ROOT/oplus" -maxdepth 4 -type d -iname "*${app}*" -exec rm -rf {} + 2>/dev/null || true
@@ -65,11 +68,11 @@ for app in "${BLOAT_LIST[@]}"; do
   find "$WORK_DIR/rootfs/system_ext" -maxdepth 4 -type d -iname "*${app}*" -exec rm -rf {} + 2>/dev/null || true
 done
 
-# Remove heavy demo videos (>5MB) and standalone on-device AI model blobs
+# Remove heavy demo videos (>5MB) and standalone AI model blobs
 find "$SYS_ROOT/oplus" "$WORK_DIR/rootfs/system_ext" -type f \( -name "*.mp4" -o -name "*.webm" \) -size +5M -delete 2>/dev/null || true
 find "$SYS_ROOT/oplus" -type f \( -name "*.tflite" -o -name "*.onnx" -o -name "*.mnn" -o -name "*.gguf" \) -delete 2>/dev/null || true
 
-# Safely strip prebuilt oat/ caches ONLY when classes.dex is inside the APK
+# Strip prebuilt oat/ caches ONLY when classes.dex exists inside the APK
 find "$WORK_DIR/rootfs/system" "$WORK_DIR/rootfs/system_ext" "$WORK_DIR/rootfs/product" -type d -name "oat" 2>/dev/null | while read -r oatdir; do
   appdir=$(dirname "$oatdir")
   apk=$(find "$appdir" -maxdepth 1 -type f -name "*.apk" | head -n 1)
@@ -113,9 +116,9 @@ ro.debuggable=1
 EOF_PROP
 
 # === 4b. START VIOLET HARDWARE & APP FIXES ===
-echo "=== 4b. Applying violet Screen/Cutout, Camera, Game Space, AOD & Hardware Fixes ==="
+echo "=== 4b. Applying violet Display/Cutout, Camera, Game Space, AOD, RIL, Audio & IR Fixes ==="
 
-# A. Extract working Camera app & violet display/cutout overlays from AxionOS 2.9 base images
+# A. Extract working Camera app & violet display/cutout/brightness overlays from AxionOS 2.9 base images
 CAM_COPIED=""
 for bpart in product system_ext system; do
   bimg="$WORK_DIR/extracted/base/${bpart}.img"
@@ -125,7 +128,6 @@ for bpart in product system_ext system; do
     for root_prefix in "$BMNT" "$BMNT/system" "$BMNT/system/product" "$BMNT/system/system_ext"; do
       [ -d "$root_prefix" ] || continue
 
-      # Copy AxionOS working camera app (Aperture / Camera2 / MiuiCamera / GCam)
       if [ -z "$CAM_COPIED" ]; then
         for cam_name in Aperture MiuiCamera Camera2 GoogleCamera; do
           for sub in priv-app app; do
@@ -141,17 +143,15 @@ for bpart in product system_ext system; do
         done
       fi
 
-      # Copy camera permission XMLs if present
       if [ -d "$root_prefix/etc/permissions" ]; then
         mkdir -p "$WORK_DIR/rootfs/product/etc/permissions"
-        find "$root_prefix/etc/permissions" -maxdepth 1 -type f \( -iname "*aperture*" -o -iname "*camera*" \) -exec cp -a {} "$WORK_DIR/rootfs/product/etc/permissions/" \; 2>/dev/null || true
+        find "$root_prefix/etc/permissions" -maxdepth 1 -type f \( -iname "*aperture*" -o -iname "*camera*" -o -iname "*consumerir*" \) -exec cp -a {} "$WORK_DIR/rootfs/product/etc/permissions/" \; 2>/dev/null || true
       fi
 
-      # Copy violet hardware/cutout/screen-ratio RRO overlays from AxionOS base
       if [ -d "$root_prefix/overlay" ]; then
         mkdir -p "$WORK_DIR/rootfs/product/overlay"
         find "$root_prefix/overlay" -maxdepth 2 -type f -name "*.apk" \
-          \( -iname "*violet*" -o -iname "*cutout*" -o -iname "*notch*" -o -iname "*display*" -o -iname "*frameworksres*" -o -iname "*systemui*target*" -o -iname "*powerprofile*" -o -iname "*aperture*" \) \
+          \( -iname "*violet*" -o -iname "*cutout*" -o -iname "*notch*" -o -iname "*display*" -o -iname "*brightness*" -o -iname "*frameworksres*" -o -iname "*systemui*target*" -o -iname "*powerprofile*" -o -iname "*aperture*" \) \
           -exec cp -a {} "$WORK_DIR/rootfs/product/overlay/" \; 2>/dev/null || true
       fi
     done
@@ -163,14 +163,15 @@ chown -R 0:0 "$WORK_DIR/rootfs/product/overlay" "$WORK_DIR/rootfs/product/etc/pe
 find "$WORK_DIR/rootfs/product/overlay" -type f -name "*.apk" -exec chmod 0644 {} + 2>/dev/null || true
 [ -n "$CAM_COPIED" ] || echo "  [!] No camera APK found in base images (sideload Aperture or GCam after boot)"
 
-# Remove conflicting Nord CE 4 punch-hole/cutout overlays from donor my_product
-find "$SYS_ROOT/oplus/my_product/overlay" -type f -iname "*cutout*" -delete 2>/dev/null || true
+# Remove conflicting Nord CE 4 AMOLED cutout, HBM & brightness curve overlays/configs
+find "$SYS_ROOT/oplus/my_product/overlay" -type f \( -iname "*cutout*" -o -iname "*brightness*" \) -delete 2>/dev/null || true
+find "$SYS_ROOT/oplus/my_product/etc" -type f \( -iname "*brightness*" -o -iname "*backlight*" -o -iname "*oreality*" -o -iname "*dirac*" -o -iname "*dolby*" \) -delete 2>/dev/null || true
 
-# B. Verify Game Space & AOD packages were preserved
+# B. Verify preserved Game Space & AOD packages
 echo "  [*] Checking preserved Game Space & AOD packages:"
 find "$SYS_ROOT/oplus" "$WORK_DIR/rootfs/system_ext" "$WORK_DIR/rootfs/product" -maxdepth 4 \( -iname "*game*" -o -iname "*aod*" \) -type d 2>/dev/null | head -n 20 || true
 
-# C. Strip optical FOD, 120Hz VRR, DC-dimming & AMOLED-RAM AOD flags (keep software/ramless AOD)
+# C. Strip incompatible Nord CE 4 AMOLED, 120Hz, optical FOD, HBM & OPLUS audio DSP XML flags
 find "$SYS_ROOT/oplus" -type f -name "*.xml" -exec sed -i \
   -e '/fingerprint_optical/d' \
   -e '/udfp/d' \
@@ -178,9 +179,15 @@ find "$SYS_ROOT/oplus" -type f -name "*.xml" -exec sed -i \
   -e '/oplus\.software\.display\.dynamic_fps_switch/d' \
   -e '/oplus\.software\.display\.multi_device_decrease_refresh_rate/d' \
   -e '/oplus\.software\.display\.dcbacklight/d' \
+  -e '/oplus\.software\.display\.hdr_enhance/d' \
+  -e '/oplus\.software\.display\.hbm/d' \
+  -e '/oplus\.software\.display\.multibits_dimming/d' \
+  -e '/oplus\.software\.audio\.dirac/d' \
+  -e '/oplus\.software\.audio\.oreality/d' \
+  -e '/oplus\.software\.audio\.dolby/d' \
   {} + 2>/dev/null || true
 
-# C2. Explicitly declare Ramless AOD feature XML for violet IPS LCD
+# C2. Declare Ramless Software AOD & violet IR Blaster permissions
 mkdir -p "$SYS_ROOT/etc/permissions"
 cat << 'EOF_AOD_XML' > "$SYS_ROOT/etc/permissions/oplus.feature.aod_violet.xml"
 <oplus-config>
@@ -189,10 +196,17 @@ cat << 'EOF_AOD_XML' > "$SYS_ROOT/etc/permissions/oplus.feature.aod_violet.xml"
   <oplus-feature name="oplus.software.display.aod_prevent_burn_support" />
 </oplus-config>
 EOF_AOD_XML
-chown 0:0 "$SYS_ROOT/etc/permissions/oplus.feature.aod_violet.xml"
-chmod 0644 "$SYS_ROOT/etc/permissions/oplus.feature.aod_violet.xml"
 
-# D. Patch display ratio, waterdrop cutout, 60Hz IPS LCD, Ramless AOD, Camera2, Game Space & 4000mAh props
+cat << 'EOF_IR_XML' > "$SYS_ROOT/etc/permissions/android.hardware.consumerir.xml"
+<?xml version="1.0" encoding="utf-8"?>
+<permissions>
+  <feature name="android.hardware.consumerir" />
+</permissions>
+EOF_IR_XML
+chown 0:0 "$SYS_ROOT/etc/permissions/oplus.feature.aod_violet.xml" "$SYS_ROOT/etc/permissions/android.hardware.consumerir.xml"
+chmod 0644 "$SYS_ROOT/etc/permissions/oplus.feature.aod_violet.xml" "$SYS_ROOT/etc/permissions/android.hardware.consumerir.xml"
+
+# D. Patch display, cutout, 60Hz LCD, Ramless AOD, Camera2, Game Space, 4G RIL, Audio & Battery props
 PROP_TARGETS=("$SYS_ROOT/build.prop")
 while IFS= read -r pfile; do
   [ -f "$pfile" ] && PROP_TARGETS+=("$pfile")
@@ -200,11 +214,11 @@ done < <(find "$SYS_ROOT/oplus/my_product" -maxdepth 2 -type f -name "build.prop
 
 for pfile in "${PROP_TARGETS[@]}"; do
   sed -i -E \
-    '/^(ro\.sf\.lcd_density|ro\.oplus\.display\.screenhole\.positon|ro\.oplus\.display\.screen\.heteromorphism|ro\.oplus\.display\.screenSizeInches\.primary|ro\.oplus\.display\.rc\.size|persist\.oplus\.display\.vrr|persist\.oplus\.display\.vrr\.adfr|debug\.oplus\.display\.dynamic_fps_switch|sys\.display\.vrr\.vote\.support|ro\.oplus\.display\.aod\.support|ro\.oplus\.display\.aod\.ramless|persist\.sys\.oplus\.aod\.enable|doze\.display\.supported|ro\.oplus\.battery\.capacity|persist\.vendor\.camera\.HAL3\.enabled|persist\.camera\.HAL3\.enabled|persist\.vendor\.camera\.expose\.aux|persist\.oplus\.display\.gamecustomfps)=/d' \
+    '/^(ro\.sf\.lcd_density|ro\.oplus\.display\.screenhole\.positon|ro\.oplus\.display\.screen\.heteromorphism|ro\.oplus\.display\.screenSizeInches\.primary|ro\.oplus\.display\.rc\.size|persist\.oplus\.display\.vrr|persist\.oplus\.display\.vrr\.adfr|debug\.oplus\.display\.dynamic_fps_switch|sys\.display\.vrr\.vote\.support|ro\.oplus\.display\.aod\.support|ro\.oplus\.display\.aod\.ramless|persist\.sys\.oplus\.aod\.enable|doze\.display\.supported|ro\.oplus\.battery\.capacity|persist\.vendor\.camera\.HAL3\.enabled|persist\.camera\.HAL3\.enabled|persist\.vendor\.camera\.expose\.aux|persist\.oplus\.display\.gamecustomfps|ro\.telephony\.default_network|telephony\.lteOnCdmaDevice|persist\.radio\.multisim\.config|ro\.oplus\.audio\.effect\.type|persist\.sys\.oplus\.ramboost\.enable|ro\.config\.max_starting_bg)=/d' \
     "$pfile"
   cat << 'EOF_VIOLET_FIXES' >> "$pfile"
 
-# --- Redmi Note 7 Pro (violet) Display, Cutout, Ramless AOD, Camera, Game Space & Hardware Fixes ---
+# --- Redmi Note 7 Pro (violet) Full Hardware & Feature Fixes ---
 ro.sf.lcd_density=440
 ro.oplus.display.screenSizeInches.primary=6.3
 ro.oplus.display.screenhole.positon=495,0:585,80
@@ -230,6 +244,14 @@ persist.vendor.camera.expose.aux=1
 
 # Game Space support
 persist.oplus.display.gamecustomfps=1
+
+# 4G LTE-only RIL (disable Nord CE 4 5G NR defaults)
+ro.telephony.default_network=9,9
+telephony.lteOnCdmaDevice=0
+persist.radio.multisim.config=dsds
+
+# Prevent OPLUS Dirac/OReality DSP crashes (preserves 3.5mm jack & BT LDAC/LHDC)
+ro.oplus.audio.effect.type=none
 
 # Battery (4000mAh) & 4GB RAM / eMMC 5.1 tuning
 ro.oplus.battery.capacity=4000
@@ -289,6 +311,50 @@ echo "=== 7. Building Flashable OrangeFox Zip (streaming installer + fastbootd f
 rm -rf "$WORK_DIR/flashable"
 mkdir -p "$WORK_DIR/flashable/META-INF/com/google/android"
 cp "$WORK_DIR/extracted/base/"*.img "$WORK_DIR/flashable/"
+# === 7a. START VBMETA & SELINUX PATCH ===
+echo "=== 7a. Patching vbmeta.img (disable AVB) & boot.img (SELinux permissive) ==="
+chmod 0644 "$WORK_DIR/flashable/vbmeta.img" "$WORK_DIR/flashable/boot.img" 2>/dev/null || true
+python3 - "$WORK_DIR/flashable" << 'EOF_BOOTPATCH'
+import os, re, struct, sys
+
+d = sys.argv[1]
+
+# 1. Disable AVB verification & verity in vbmeta.img (flag byte 123 = 0x03)
+vb = os.path.join(d, "vbmeta.img")
+if os.path.isfile(vb):
+    with open(vb, "r+b") as f:
+        hdr = f.read(128)
+        if len(hdr) >= 124 and hdr[:4] == b"AVB0":
+            f.seek(123)
+            f.write(b"\x03")
+            print("  [+] Patched vbmeta.img AVB flags -> 0x03 (verity & verification disabled)")
+        else:
+            print("  [!] vbmeta.img missing AVB0 header; skipped")
+
+# 2. Set androidboot.selinux=permissive in boot.img header v0/v1/v2 cmdline
+bt = os.path.join(d, "boot.img")
+if os.path.isfile(bt):
+    with open(bt, "r+b") as f:
+        hdr = f.read(640)
+        if len(hdr) >= 576 and hdr[:8] == b"ANDROID!":
+            hver = struct.unpack("<I", hdr[40:44])[0]
+            if hver <= 2:
+                raw_cmd = hdr[64:576].split(b"\x00", 1)[0].decode("ascii", "ignore")
+                cleaned = re.sub(r"\s*androidboot\.selinux=\S+", "", raw_cmd).strip()
+                new_cmd = (cleaned + " androidboot.selinux=permissive").strip().encode("ascii")
+                if len(new_cmd) < 512:
+                    f.seek(64)
+                    f.write(new_cmd + b"\x00" * (512 - len(new_cmd)))
+                    print(f"  [+] Patched boot.img (header v{hver}) -> androidboot.selinux=permissive")
+                else:
+                    print("  [!] boot.img cmdline full; skipped permissive patch")
+            else:
+                print(f"  [!] boot.img header v{hver} unsupported for inline cmdline patch; skipped")
+        else:
+            print("  [!] boot.img missing ANDROID! magic; skipped")
+EOF_BOOTPATCH
+# === 7a. END VBMETA & SELINUX PATCH ===
+
 
 # Record exact byte sizes for dynamic partition resizing and print summary
 : > "$WORK_DIR/flashable/image_sizes.txt"
