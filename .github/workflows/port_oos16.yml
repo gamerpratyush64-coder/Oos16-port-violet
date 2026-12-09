@@ -33,7 +33,7 @@ jobs:
       - name: Install porting dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y aria2 p7zip-full zip unzip python3 openjdk-17-jre-headless erofs-utils android-sdk-libsparse-utils brotli
+          sudo apt-get install -y aria2 p7zip-full zip unzip python3 openjdk-17-jre-headless erofs-utils android-sdk-ext4-utils android-sdk-libsparse-utils brotli
 
           PDG_URL=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" https://api.github.com/repos/ssut/payload-dumper-go/releases/latest | grep -oE "https://[^\" ]*linux_amd64\\.tar\\.gz" | head -n 1)
           wget -q "$PDG_URL" -O payload-dumper-go.tar.gz
@@ -44,6 +44,14 @@ jobs:
           sudo wget -q https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -O /usr/local/bin/apktool
           sudo wget -q "$APKTOOL_JAR" -O /usr/local/bin/apktool.jar
           sudo chmod +x /usr/local/bin/apktool /usr/local/bin/apktool.jar
+
+          EROFS_URL=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" https://api.github.com/repos/sekaiacg/erofs-utils/releases/latest | grep -oE "https://[^\" ]*Linux_x86_64[^\" ]*" | head -n 1)
+          wget -q "$EROFS_URL" -O erofs-utils.pkg
+          mkdir -p erofs_bin
+          tar -xzf erofs-utils.pkg -C erofs_bin 2>/dev/null || unzip -q erofs-utils.pkg -d erofs_bin
+          find erofs_bin -type f -name "extract.erofs" -exec sudo cp {} /usr/local/bin/extract.erofs \;
+          sudo chmod +x /usr/local/bin/extract.erofs
+          which extract.erofs make_ext4fs
 
       - name: Download Base and Donor ROMs
         run: |
