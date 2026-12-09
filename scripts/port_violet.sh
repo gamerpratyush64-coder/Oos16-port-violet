@@ -43,8 +43,7 @@ for p in my_preload my_company my_carrier; do
 done
 
 BLOAT_LIST=(
-  "OplusCamera" "HeyTap" "NearMe" "ColorDirect" "OplusBrowser" "GameSpace"
-  "OplusGames" "KeKeMarket" "FinShellPay" "OplusMail" "ORoaming" "SmartEngine"
+  "OplusCamera" "HeyTap" "NearMe" "ColorDirect" "OplusBrowser" "KeKeMarket" "FinShellPay" "OplusMail" "ORoaming" "SmartEngine"
   "AIUnit" "Breeno" "OplusAI" "AIGC" "OCloud" "OplusStore" "OPStore"
   "GlobalSearch" "KidsSpace" "ZenSpace" "ClonePhone" "Feedback" "LogKit"
   "Community" "DeviceDiagnostics" "Diagnostics" "Pictorial" "OplusCast"
@@ -112,6 +111,133 @@ persist.sys.usb.config=mtp,adb
 ro.adb.secure=0
 ro.debuggable=1
 EOF_PROP
+
+# === 4b. START VIOLET HARDWARE & APP FIXES ===
+echo "=== 4b. Applying violet Screen/Cutout, Camera, Game Space, AOD & Hardware Fixes ==="
+
+# A. Extract working Camera app & violet display/cutout overlays from AxionOS 2.9 base images
+CAM_COPIED=""
+for bpart in product system_ext system; do
+  bimg="$WORK_DIR/extracted/base/${bpart}.img"
+  [ -f "$bimg" ] || continue
+  BMNT=$(mktemp -d)
+  if mount -o ro,loop "$bimg" "$BMNT" 2>/dev/null; then
+    for root_prefix in "$BMNT" "$BMNT/system" "$BMNT/system/product" "$BMNT/system/system_ext"; do
+      [ -d "$root_prefix" ] || continue
+
+      # Copy AxionOS working camera app (Aperture / Camera2 / MiuiCamera / GCam)
+      if [ -z "$CAM_COPIED" ]; then
+        for cam_name in Aperture MiuiCamera Camera2 GoogleCamera; do
+          for sub in priv-app app; do
+            if [ -d "$root_prefix/$sub/$cam_name" ]; then
+              mkdir -p "$WORK_DIR/rootfs/product/$sub"
+              rm -rf "$WORK_DIR/rootfs/product/$sub/$cam_name"
+              cp -a "$root_prefix/$sub/$cam_name" "$WORK_DIR/rootfs/product/$sub/"
+              chown -R 0:0 "$WORK_DIR/rootfs/product/$sub/$cam_name"
+              CAM_COPIED="$cam_name"
+              echo "  [+] Injected working camera from base ($bpart/$sub/$cam_name)"
+            fi
+          done
+        done
+      fi
+
+      # Copy camera permission XMLs if present
+      if [ -d "$root_prefix/etc/permissions" ]; then
+        mkdir -p "$WORK_DIR/rootfs/product/etc/permissions"
+        find "$root_prefix/etc/permissions" -maxdepth 1 -type f \( -iname "*aperture*" -o -iname "*camera*" \) -exec cp -a {} "$WORK_DIR/rootfs/product/etc/permissions/" \; 2>/dev/null || true
+      fi
+
+      # Copy violet hardware/cutout/screen-ratio RRO overlays from AxionOS base
+      if [ -d "$root_prefix/overlay" ]; then
+        mkdir -p "$WORK_DIR/rootfs/product/overlay"
+        find "$root_prefix/overlay" -maxdepth 2 -type f -name "*.apk" \
+          \( -iname "*violet*" -o -iname "*cutout*" -o -iname "*notch*" -o -iname "*display*" -o -iname "*frameworksres*" -o -iname "*systemui*target*" -o -iname "*powerprofile*" -o -iname "*aperture*" \) \
+          -exec cp -a {} "$WORK_DIR/rootfs/product/overlay/" \; 2>/dev/null || true
+      fi
+    done
+    umount "$BMNT" || true
+  fi
+  rmdir "$BMNT" || true
+done
+chown -R 0:0 "$WORK_DIR/rootfs/product/overlay" "$WORK_DIR/rootfs/product/etc/permissions" 2>/dev/null || true
+find "$WORK_DIR/rootfs/product/overlay" -type f -name "*.apk" -exec chmod 0644 {} + 2>/dev/null || true
+[ -n "$CAM_COPIED" ] || echo "  [!] No camera APK found in base images (sideload Aperture or GCam after boot)"
+
+# Remove conflicting Nord CE 4 punch-hole/cutout overlays from donor my_product
+find "$SYS_ROOT/oplus/my_product/overlay" -type f -iname "*cutout*" -delete 2>/dev/null || true
+
+# B. Verify Game Space & AOD packages were preserved
+echo "  [*] Checking preserved Game Space & AOD packages:"
+find "$SYS_ROOT/oplus" "$WORK_DIR/rootfs/system_ext" "$WORK_DIR/rootfs/product" -maxdepth 4 \( -iname "*game*" -o -iname "*aod*" \) -type d 2>/dev/null | head -n 20 || true
+
+# C. Strip optical FOD, 120Hz VRR, DC-dimming & AMOLED-RAM AOD flags (keep software/ramless AOD)
+find "$SYS_ROOT/oplus" -type f -name "*.xml" -exec sed -i \
+  -e '/fingerprint_optical/d' \
+  -e '/udfp/d' \
+  -e '/oplus\.hardware\.display\.aod_ram_support/d' \
+  -e '/oplus\.software\.display\.dynamic_fps_switch/d' \
+  -e '/oplus\.software\.display\.multi_device_decrease_refresh_rate/d' \
+  -e '/oplus\.software\.display\.dcbacklight/d' \
+  {} + 2>/dev/null || true
+
+# C2. Explicitly declare Ramless AOD feature XML for violet IPS LCD
+mkdir -p "$SYS_ROOT/etc/permissions"
+cat << 'EOF_AOD_XML' > "$SYS_ROOT/etc/permissions/oplus.feature.aod_violet.xml"
+<oplus-config>
+  <oplus-feature name="oplus.software.display.aod_support" />
+  <oplus-feature name="oplus.software.display.aod_ramless_support" />
+  <oplus-feature name="oplus.software.display.aod_prevent_burn_support" />
+</oplus-config>
+EOF_AOD_XML
+chown 0:0 "$SYS_ROOT/etc/permissions/oplus.feature.aod_violet.xml"
+chmod 0644 "$SYS_ROOT/etc/permissions/oplus.feature.aod_violet.xml"
+
+# D. Patch display ratio, waterdrop cutout, 60Hz IPS LCD, Ramless AOD, Camera2, Game Space & 4000mAh props
+PROP_TARGETS=("$SYS_ROOT/build.prop")
+while IFS= read -r pfile; do
+  [ -f "$pfile" ] && PROP_TARGETS+=("$pfile")
+done < <(find "$SYS_ROOT/oplus/my_product" -maxdepth 2 -type f -name "build.prop" 2>/dev/null)
+
+for pfile in "${PROP_TARGETS[@]}"; do
+  sed -i -E \
+    '/^(ro\.sf\.lcd_density|ro\.oplus\.display\.screenhole\.positon|ro\.oplus\.display\.screen\.heteromorphism|ro\.oplus\.display\.screenSizeInches\.primary|ro\.oplus\.display\.rc\.size|persist\.oplus\.display\.vrr|persist\.oplus\.display\.vrr\.adfr|debug\.oplus\.display\.dynamic_fps_switch|sys\.display\.vrr\.vote\.support|ro\.oplus\.display\.aod\.support|ro\.oplus\.display\.aod\.ramless|persist\.sys\.oplus\.aod\.enable|doze\.display\.supported|ro\.oplus\.battery\.capacity|persist\.vendor\.camera\.HAL3\.enabled|persist\.camera\.HAL3\.enabled|persist\.vendor\.camera\.expose\.aux|persist\.oplus\.display\.gamecustomfps)=/d' \
+    "$pfile"
+  cat << 'EOF_VIOLET_FIXES' >> "$pfile"
+
+# --- Redmi Note 7 Pro (violet) Display, Cutout, Ramless AOD, Camera, Game Space & Hardware Fixes ---
+ro.sf.lcd_density=440
+ro.oplus.display.screenSizeInches.primary=6.3
+ro.oplus.display.screenhole.positon=495,0:585,80
+ro.oplus.display.screen.heteromorphism=495,0:585,80
+ro.oplus.display.rc.size=64,64,64,64
+
+# Lock 60Hz IPS LCD (disable Nord CE 4 120Hz AMOLED VRR/LTPO)
+persist.oplus.display.vrr=0
+persist.oplus.display.vrr.adfr=0
+debug.oplus.display.dynamic_fps_switch=0
+sys.display.vrr.vote.support=0
+
+# Enable Ramless Software AOD on IPS LCD
+ro.oplus.display.aod.support=1
+ro.oplus.display.aod.ramless=1
+persist.sys.oplus.aod.enable=1
+doze.display.supported=true
+
+# Camera2 / HAL3 + auxiliary sensor access for Aperture & GCam
+persist.vendor.camera.HAL3.enabled=1
+persist.camera.HAL3.enabled=1
+persist.vendor.camera.expose.aux=1
+
+# Game Space support
+persist.oplus.display.gamecustomfps=1
+
+# Battery (4000mAh) & 4GB RAM / eMMC 5.1 tuning
+ro.oplus.battery.capacity=4000
+ro.config.max_starting_bg=4
+persist.sys.oplus.ramboost.enable=false
+EOF_VIOLET_FIXES
+done
+# === 4b. END VIOLET HARDWARE & APP FIXES ===
 
 echo "=== 5. Patching services.jar and oplus-framework.jar ==="
 mkdir -p "$WORK_DIR/smali_work"
