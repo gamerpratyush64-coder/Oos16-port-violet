@@ -1,0 +1,67 @@
+name: Build OxygenOS 16 Port for violet
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_rom_url:
+        description: 'Direct URL to violet Android 16 Base ROM zip (e.g., AxionOS 2.9)'
+        required: true
+        type: string
+      donor_rom_url:
+        description: 'Direct URL to OnePlus Nord CE 4 OxygenOS 16 Full OTA zip'
+        required: true
+        type: string
+      build_tag:
+        description: 'Release tag name (e.g., oos16-v0.1)'
+        required: true
+        default: 'oos16-v0.1'
+        type: string
+
+jobs:
+  port-rom:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free up runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Install porting dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y aria2 p7zip-full zip unzip python3 openjdk-17-jre-headless erofs-utils android-sdk-libsparse-utils brotli
+
+          wget -q https://github.com/ssut/payload-dumper-go/releases/download/1.2.2/payload-dumper-go_1.2.2_linux_amd64.tar.gz
+          tar -xzf payload-dumper-go_1.2.2_linux_amd64.tar.gz
+          sudo mv payload-dumper-go /usr/local/bin/
+
+          sudo wget -q https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -O /usr/local/bin/apktool
+          sudo wget -q https://bitbucket.org/iBotPeaches/apktool/downloads/apktool_2.9.3.jar -O /usr/local/bin/apktool.jar
+          sudo chmod +x /usr/local/bin/apktool /usr/local/bin/apktool.jar
+
+      - name: Download Base and Donor ROMs
+        run: |
+          mkdir -p work/downloads
+          aria2c -x16 -s16 -k1M "${{ inputs.base_rom_url }}" -d work/downloads -o base.zip
+          aria2c -x16 -s16 -k1M "${{ inputs.donor_rom_url }}" -d work/downloads -o donor.zip
+
+      - name: Execute violet OOS 16 porting pipeline
+        run: |
+          chmod +x scripts/port_violet.sh
+          ./scripts/port_violet.sh
+
+      - name: Upload Flashable Zip to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.build_tag }}
+          name: "OxygenOS 16 Port - Redmi Note 7 Pro (${{ inputs.build_tag }})"
+          body: |
+            Experimental OxygenOS 16 (Android 16) port for Redmi Note 7 Pro (`violet`).
+            Flash in OrangeFox Recovery, format data, and connect USB to capture `adb logcat *:E` on first boot.
+          files: out/*.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
