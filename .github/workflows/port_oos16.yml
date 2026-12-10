@@ -99,7 +99,19 @@ jobs:
           if [ "$SPARSE" -eq 1 ]; then img2simg "$RAW_IMG" "$OUT_IMG" && rm -f "$RAW_IMG"; else mv "$RAW_IMG" "$OUT_IMG"; fi
           EOF
           sudo chmod +x /usr/local/bin/make_ext4fs
-          which extract.erofs make_ext4fs
+          # --- Build SELinux-enabled erofs-utils (replaces Ubuntu 1.4) ---
+          sudo apt-get update -qq
+          sudo apt-get install -y autoconf automake libtool pkg-config uuid-dev liblz4-dev libselinux1-dev libpcre2-dev zlib1g-dev secilc cpio brotli || true
+          if ! mkfs.erofs --help 2>&1 | grep -q -- '--file-contexts'; then
+            rm -rf /tmp/erofs-utils
+            git clone --depth 1 --branch v1.8.2 https://github.com/erofs/erofs-utils.git /tmp/erofs-utils || git clone --depth 1 https://github.com/erofs/erofs-utils.git /tmp/erofs-utils
+            (cd /tmp/erofs-utils && ./autogen.sh && ./configure --prefix=/usr/local --with-selinux --enable-lz4 --disable-fuse && make -j$(nproc) && sudo make install)
+            rm -rf /tmp/erofs-utils
+            hash -r
+          fi
+          echo "Active mkfs.erofs: $(which mkfs.erofs)"
+          mkfs.erofs --help 2>&1 | grep -E 'file-contexts|mount-point' || true
+          which extract.erofs make_ext4fs mkfs.erofs
 
       - name: Download Base and Donor ROMs
         run: |

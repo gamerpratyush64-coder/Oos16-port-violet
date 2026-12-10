@@ -592,6 +592,96 @@ EOF_DAILY_PROPS
 done
 # === 5c. END DAILY-DRIVER PRE-FIXES ===
 
+# === 5d. START AUDIT-DRIVEN FIXES ===
+echo "=== 5d. Applying Audit Fixes (Missing /vendor/bin RCs + violet 4G HIDL IMS Stack) ==="
+
+# 1. Disable donor RC services referencing missing /vendor/bin/opex_postinstall.sh & cnss_diag
+python3 - "$WORK_DIR/rootfs/system" "$WORK_DIR/rootfs/system_ext" "$WORK_DIR/rootfs/product" << 'PY_RC_CLEAN'
+import os, re, sys
+
+bad_bins = ("/vendor/bin/opex_postinstall.sh", "/vendor/bin/cnss_diag")
+disabled_count = 0
+
+for root_dir in sys.argv[1:]:
+    if not os.path.isdir(root_dir):
+        continue
+    for dp, _, files in os.walk(root_dir):
+        for fn in files:
+            if not fn.endswith(".rc"):
+                continue
+            path = os.path.join(dp, fn)
+            try:
+                lines = open(path, "r", errors="ignore").readlines()
+            except OSError:
+                continue
+            if not any(b in "".join(lines) for b in bad_bins):
+                continue
+            out = []
+            skip_block = False
+            changed = False
+            for ln in lines:
+                stripped = ln.strip()
+                if stripped.startswith("service "):
+                    if any(b in stripped for b in bad_bins):
+                        skip_block = True
+                        changed = True
+                        disabled_count += 1
+                        out.append("# [violet-port disabled] " + ln)
+                        continue
+                    else:
+                        skip_block = False
+                elif skip_block:
+                    if stripped == "" or re.match(r"^(on |import |service )", stripped):
+                        skip_block = False
+                    else:
+                        out.append("# [violet-port disabled] " + ln)
+                        continue
+                out.append(ln)
+            if changed:
+                open(path, "w").writelines(out)
+
+print(f"  [+] Disabled {disabled_count} missing /vendor/bin service block(s) in donor .rc files")
+PY_RC_CLEAN
+
+# 2. Inject AxionOS 2.9 violet 4G HIDL IMS stack into system_ext (without clobbering existing donor files)
+if [ -f "$WORK_DIR/extracted/base/system_ext.img" ]; then
+  BSE_MNT=$(mktemp -d)
+  if mount -o ro,loop "$WORK_DIR/extracted/base/system_ext.img" "$BSE_MNT" 2>/dev/null || mount -t erofs -o ro,loop "$WORK_DIR/extracted/base/system_ext.img" "$BSE_MNT" 2>/dev/null; then
+    for rel_dir in app/QtiTelephonyService priv-app/ims; do
+      if [ -d "$BSE_MNT/$rel_dir" ] && [ ! -d "$WORK_DIR/rootfs/system_ext/$rel_dir" ]; then
+        mkdir -p "$(dirname "$WORK_DIR/rootfs/system_ext/$rel_dir")"
+        cp -a "$BSE_MNT/$rel_dir" "$WORK_DIR/rootfs/system_ext/$rel_dir"
+        chown -R 0:0 "$WORK_DIR/rootfs/system_ext/$rel_dir"
+        echo "  [+] Injected violet 4G IMS component: system_ext/$rel_dir"
+      fi
+    done
+    for jar in qti-telephony-hidl-wrapper.jar qti-telephony-utils.jar; do
+      if [ -f "$BSE_MNT/framework/$jar" ] && [ ! -f "$WORK_DIR/rootfs/system_ext/framework/$jar" ]; then
+        mkdir -p "$WORK_DIR/rootfs/system_ext/framework"
+        cp -a "$BSE_MNT/framework/$jar" "$WORK_DIR/rootfs/system_ext/framework/"
+        chown 0:0 "$WORK_DIR/rootfs/system_ext/framework/$jar"
+        chmod 0644 "$WORK_DIR/rootfs/system_ext/framework/$jar"
+        echo "  [+] Injected violet HIDL telephony jar: $jar"
+      fi
+    done
+    if [ -d "$BSE_MNT/etc/permissions" ]; then
+      mkdir -p "$WORK_DIR/rootfs/system_ext/etc/permissions"
+      for xml in "$BSE_MNT/etc/permissions"/*qti* "$BSE_MNT/etc/permissions"/*ims*; do
+        [ -f "$xml" ] || continue
+        bn=$(basename "$xml")
+        if [ ! -f "$WORK_DIR/rootfs/system_ext/etc/permissions/$bn" ]; then
+          cp -a "$xml" "$WORK_DIR/rootfs/system_ext/etc/permissions/$bn"
+          chown 0:0 "$WORK_DIR/rootfs/system_ext/etc/permissions/$bn"
+          chmod 0644 "$WORK_DIR/rootfs/system_ext/etc/permissions/$bn"
+        fi
+      done
+    fi
+    umount "$BSE_MNT" || true
+  fi
+  rmdir "$BSE_MNT" || true
+fi
+# === 5d. END AUDIT-DRIVEN FIXES ===
+
 echo "=== 6. Auto-detecting violet FS & repacking system, system_ext, product ==="
 chmod 0644 "$SYS_ROOT/framework/services.jar" "$SYS_ROOT/framework/oplus-framework.jar" 2>/dev/null || true
 
@@ -600,126 +690,311 @@ import os, subprocess, sys, zlib
 
 bt = sys.argv[1]
 if not os.path.isfile(bt):
-    print("0")
-    sys.exit(0)
-
+    print("0"); sys.exit(0)
 data = open(bt, "rb").read()
 needles = [b"erofs_fill_super", b"erofs_read_superblock", b"erofs_get_meta_page", b"CONFIG_EROFS_FS=y"]
-
 def has_erofs(buf):
     return any(n in buf for n in needles)
-
 if has_erofs(data):
-    print("1")
-    sys.exit(0)
-
-# Scan embedded gzip streams (Image.gz-dtb)
+    print("1"); sys.exit(0)
 pos = 0
 while True:
     idx = data.find(b"\x1f\x8b\x08", pos)
-    if idx == -1:
-        break
+    if idx == -1: break
     try:
         dec = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(data[idx:])
         if len(dec) > 100000 and has_erofs(dec):
-            print("1")
-            sys.exit(0)
+            print("1"); sys.exit(0)
     except Exception:
         pass
     pos = idx + 3
-
-# Scan embedded LZ4 streams (Image.lz4-dtb)
 for magic in (b"\x02\x21\x4c\x18", b"\x04\x22\x4d\x18"):
     pos = 0
     while True:
         idx = data.find(magic, pos)
-        if idx == -1:
-            break
+        if idx == -1: break
         try:
             p = subprocess.run(["lz4", "-dc"], input=data[idx:], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             if len(p.stdout) > 100000 and has_erofs(p.stdout):
-                print("1")
-                sys.exit(0)
+                print("1"); sys.exit(0)
         except Exception:
             pass
         pos = idx + 4
-
 print("0")
 EOF_KCHECK
 )
 
-# Inspect vendor.img fstab (extracting vendor temporarily from base payload.bin if needed)
-VENDOR_IMG="$WORK_DIR/extracted/base/vendor.img"
-TEMP_VENDOR_DIR=""
-if [ ! -f "$VENDOR_IMG" ] && [ -f "$WORK_DIR/base/payload.bin" ] && command -v payload-dumper-go >/dev/null 2>&1; then
-  TEMP_VENDOR_DIR=$(mktemp -d)
-  payload-dumper-go -p vendor -o "$TEMP_VENDOR_DIR" "$WORK_DIR/base/payload.bin" >/dev/null 2>&1 || true
-  [ -f "$TEMP_VENDOR_DIR/vendor.img" ] && VENDOR_IMG="$TEMP_VENDOR_DIR/vendor.img"
-fi
-
-FSTAB_EROFS=0
-if [ -f "$VENDOR_IMG" ]; then
-  V_MNT=$(mktemp -d)
-  if mount -o ro,loop "$VENDOR_IMG" "$V_MNT" 2>/dev/null; then
-    grep -rqi "erofs" "$V_MNT/etc/fstab"* 2>/dev/null && FSTAB_EROFS=1
-    umount "$V_MNT" || true
-  fi
-  rmdir "$V_MNT" || true
-fi
-
 USE_EROFS=0
 if [ "$KERNEL_EROFS" -eq 1 ] && command -v mkfs.erofs >/dev/null 2>&1; then
-  if [ "$FSTAB_EROFS" -eq 1 ]; then
-    USE_EROFS=1
-    echo "Kernel AND vendor fstab already support EROFS -> USE_EROFS=1"
-  elif [ -f "$VENDOR_IMG" ] && ! file "$VENDOR_IMG" 2>/dev/null | grep -qi "erofs"; then
-    echo "Kernel supports EROFS; patching vendor.img fstab in-place to allow erofs mounts..."
-    cp "$VENDOR_IMG" "$WORK_DIR/extracted/base/vendor.img"
-    VENDOR_PATCH="$WORK_DIR/extracted/base/vendor.img"
-    truncate -s +16M "$VENDOR_PATCH"
-    RC=0; e2fsck -fy -E unshare_blocks "$VENDOR_PATCH" >/dev/null 2>&1 || RC=$?
-    resize2fs "$VENDOR_PATCH" >/dev/null 2>&1 || true
-    V_MNT=$(mktemp -d)
-    if mount -o rw,loop "$VENDOR_PATCH" "$V_MNT" 2>/dev/null; then
-      python3 - "$V_MNT/etc" << 'EOF_FSTAB'
-import glob, os, sys
+  USE_EROFS=1
+fi
+echo "Detected violet FS config: KERNEL_EROFS=$KERNEL_EROFS USE_EROFS=$USE_EROFS"
+
+# Helper: sanitize and verify SELinux file_contexts against mkfs.erofs
+validate_fc() {
+  local mp="$1" fc_in="$2" fc_out="$3"
+  awk 'NF>=2 && $1 ~ /^\// { if (!seen[$1]++) print }' "$fc_in" > "$fc_out" 2>/dev/null || true
+  if [ ! -s "$fc_out" ]; then return 1; fi
+  local tdir
+  tdir=$(mktemp -d)
+  touch "$tdir/probe"
+  if mkfs.erofs -zlz4hc,12 -E legacy-compress --mount-point="$mp" --file-contexts="$fc_out" "$tdir/p.img" "$tdir" >/dev/null 2>&1; then
+    rm -rf "$tdir"
+    return 0
+  fi
+  rm -rf "$tdir"
+  return 1
+}
+
+# Build verified SELinux file_contexts for system/system_ext/product
+BASE_FC_RAW="$WORK_DIR/base_fc_raw"
+FULL_FC_RAW="$WORK_DIR/full_fc_raw"
+VERIFIED_FC="$WORK_DIR/verified_file_contexts"
+: > "$BASE_FC_RAW"
+for fc in \
+  "$SYS_ROOT/etc/selinux/plat_file_contexts" \
+  "$WORK_DIR/rootfs/system_ext/etc/selinux/system_ext_file_contexts" \
+  "$WORK_DIR/rootfs/product/etc/selinux/product_file_contexts"; do
+  [ -f "$fc" ] && grep -vE '^[[:space:]]*(#|$)' "$fc" >> "$BASE_FC_RAW" 2>/dev/null || true
+done
+cp "$BASE_FC_RAW" "$FULL_FC_RAW"
+for fc in "$WORK_DIR/rootfs/system"/my_*/etc/selinux/*file_contexts; do
+  [ -f "$fc" ] && grep -vE '^[[:space:]]*(#|$)' "$fc" >> "$FULL_FC_RAW" 2>/dev/null || true
+done
+
+USE_FC=0
+if [ "$USE_EROFS" -eq 1 ]; then
+  if validate_fc "/" "$FULL_FC_RAW" "$VERIFIED_FC"; then
+    USE_FC=1
+    echo "  [+] Verified full merged SELinux file_contexts ($(wc -l < "$VERIFIED_FC") entries)"
+  elif validate_fc "/" "$BASE_FC_RAW" "$VERIFIED_FC"; then
+    USE_FC=1
+    echo "  [+] Verified core plat/system_ext/product SELinux file_contexts ($(wc -l < "$VERIFIED_FC") entries)"
+  else
+    echo "  [!] WARNING: mkfs.erofs --file-contexts validation failed!"
+  fi
+fi
+
+# Patch BOTH boot.img ramdisk fstab* AND vendor.img etc/fstab* so system/system_ext/product mount as EROFS
+if [ "$USE_EROFS" -eq 1 ]; then
+  echo "=== 6a. Patching boot.img ramdisk fstab & vendor.img fstab for EROFS system/system_ext/product ==="
+
+  # 1) Patch boot.img first_stage_ramdisk fstab* (critical: first_stage_init reads this BEFORE /vendor mounts!)
+  if [ -f "$WORK_DIR/extracted/base/boot.img" ]; then
+    python3 - "$WORK_DIR/extracted/base/boot.img" << 'PY_BOOT_FSTAB'
+import glob, hashlib, os, re, shutil, struct, subprocess, sys, tempfile, zlib
+
+bt = sys.argv[1]
+data = open(bt, "rb").read()
+if len(data) < 1660 or data[:8] != b"ANDROID!":
+    print("  [!] boot.img invalid header; skipped ramdisk fstab patch")
+    sys.exit(0)
+
+ksize = struct.unpack("<I", data[8:12])[0]
+rsize = struct.unpack("<I", data[16:20])[0]
+ssize = struct.unpack("<I", data[24:28])[0]
+psize = struct.unpack("<I", data[36:40])[0]
+hver  = struct.unpack("<I", data[40:44])[0]
+
+if hver > 2 or rsize == 0:
+    print(f"  [*] boot.img header v{hver} / ramdisk={rsize}; skipped ramdisk fstab patch")
+    sys.exit(0)
+
+def align(sz):
+    return ((sz + psize - 1) // psize) * psize
+
+koff = psize
+roff = koff + align(ksize)
+soff = roff + align(rsize)
+
+dtbo_size = struct.unpack("<I", data[1632:1636])[0] if hver >= 1 else 0
+dtb_size  = struct.unpack("<I", data[1648:1652])[0] if hver >= 2 else 0
+dtbo_off  = soff + align(ssize)
+dtb_off   = dtbo_off + align(dtbo_size)
+
+rblob = data[roff:roff + rsize]
+comp = None
+if rblob[:2] == b"\x1f\x8b":
+    comp = "gzip"
+    cpio_bytes = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(rblob)
+elif rblob[:4] == b"\x02\x21\x4c\x18":
+    comp = "lz4_legacy"
+    cpio_bytes = subprocess.run(["lz4", "-dc"], input=rblob, stdout=subprocess.PIPE, check=True).stdout
+elif rblob[:4] == b"\x04\x22\x4d\x18":
+    comp = "lz4_frame"
+    cpio_bytes = subprocess.run(["lz4", "-dc"], input=rblob, stdout=subprocess.PIPE, check=True).stdout
+else:
+    print("  [!] Unknown ramdisk compression magic; skipped ramdisk fstab patch")
+    sys.exit(0)
+
+def patch_fstab_text(text):
+    lines = text.splitlines(True)
+    # Track which partitions already have an erofs entry
+    has_erofs = set()
+    for ln in lines:
+        p = ln.split()
+        if len(p) >= 3 and p[0] in ("system", "system_ext", "product") and p[2] == "erofs":
+            has_erofs.add(p[0])
+    out = []
+    changed = False
+    for ln in lines:
+        p = ln.split()
+        if len(p) >= 5 and p[0] in ("system", "system_ext", "product", "vendor", "odm"):
+            # Strip avb / avb_keys flags from logical mount lines to prevent dm-verity boot panics
+            new_ln = re.sub(r',avb_keys=[^,\s]+', '', ln)
+            new_ln = re.sub(r',avb(=[^,\s]+)?', '', new_ln)
+            new_ln = re.sub(r'\bavb(=[^,\s]+)?,', '', new_ln)
+            if new_ln != ln:
+                changed = True
+                ln = new_ln
+                p = ln.split()
+        if len(p) >= 5 and p[0] in ("system", "system_ext", "product") and p[2] == "ext4" and p[0] not in has_erofs:
+            erofs_ln = f"{p[0]}\t{p[1]}\terofs\tro\t{p[4]}\n"
+            out.append(erofs_ln)
+            has_erofs.add(p[0])
+            changed = True
+        out.append(ln)
+    return "".join(out), changed
+
+tdir = tempfile.mkdtemp(prefix="ramd_")
+try:
+    subprocess.run(["cpio", "-idm", "--quiet"], input=cpio_bytes, cwd=tdir, check=True)
+    patched_files = 0
+    for root, _, files in os.walk(tdir):
+        for fn in files:
+            if fn.startswith("fstab"):
+                fp = os.path.join(root, fn)
+                if not os.path.isfile(fp) or os.path.islink(fp):
+                    continue
+                txt = open(fp, "r", errors="ignore").read()
+                ntxt, chg = patch_fstab_text(txt)
+                if chg:
+                    open(fp, "w").write(ntxt)
+                    patched_files += 1
+                    print(f"  [+] Patched boot ramdisk fstab: {os.path.relpath(fp, tdir)}")
+    if patched_files == 0:
+        print("  [*] No ext4-only fstab entries found in boot.img ramdisk")
+        sys.exit(0)
+
+    # Repack ramdisk cpio preserving root/permissions
+    flist = subprocess.run(["find", "."], cwd=tdir, stdout=subprocess.PIPE, check=True).stdout
+    new_cpio = subprocess.run(["cpio", "-H", "newc", "-o", "--quiet"], input=flist, cwd=tdir, stdout=subprocess.PIPE, check=True).stdout
+    if comp == "gzip":
+        new_rblob = subprocess.run(["gzip", "-9", "-c"], input=new_cpio, stdout=subprocess.PIPE, check=True).stdout
+    elif comp == "lz4_legacy":
+        new_rblob = subprocess.run(["lz4", "-l", "-9", "-c"], input=new_cpio, stdout=subprocess.PIPE, check=True).stdout
+    else:
+        new_rblob = subprocess.run(["lz4", "-9", "-c"], input=new_cpio, stdout=subprocess.PIPE, check=True).stdout
+
+    hdr = bytearray(data[:psize])
+    struct.pack_into("<I", hdr, 16, len(new_rblob))
+
+    k_seg = data[koff:koff + align(ksize)]
+    r_pad = new_rblob + b"\x00" * (align(len(new_rblob)) - len(new_rblob))
+    s_seg = data[soff:soff + align(ssize)] if ssize > 0 else b""
+    dtbo_seg = data[dtbo_off:dtbo_off + align(dtbo_size)] if dtbo_size > 0 else b""
+    dtb_seg = data[dtb_off:dtb_off + align(dtb_size)] if dtb_size > 0 else b""
+
+    new_dtbo_off = psize + len(k_seg) + len(r_pad) + len(s_seg)
+    if hver >= 1 and dtbo_size > 0:
+        struct.pack_into("<Q", hdr, 1636, new_dtbo_off)
+
+    # Refresh boot.img SHA-1 ID field (offset 576, 32 bytes zero-padded)
+    h = hashlib.sha1()
+    h.update(data[koff:koff + ksize]); h.update(struct.pack("<I", ksize))
+    h.update(new_rblob); h.update(struct.pack("<I", len(new_rblob)))
+    h.update(data[soff:soff + ssize] if ssize > 0 else b""); h.update(struct.pack("<I", ssize))
+    if hver >= 1 and dtbo_size > 0:
+        h.update(data[dtbo_off:dtbo_off + dtbo_size]); h.update(struct.pack("<I", dtbo_size))
+    if hver >= 2 and dtb_size > 0:
+        h.update(data[dtb_off:dtb_off + dtb_size]); h.update(struct.pack("<I", dtb_size))
+    digest = h.digest()
+    hdr[576:608] = digest + b"\x00" * (32 - len(digest))
+
+    out_bytes = bytes(hdr) + k_seg + r_pad + s_seg + dtbo_seg + dtb_seg
+    open(bt, "wb").write(out_bytes)
+    print(f"  [+] Rebuilt boot.img (header v{hver}, {comp} ramdisk {rsize} -> {len(new_rblob)} bytes)")
+finally:
+    shutil.rmtree(tdir, ignore_errors=True)
+PY_BOOT_FSTAB
+  fi
+
+  # 2) Patch vendor.img etc/fstab* (supports EROFS vendor.img via extract.erofs + SELinux-labeled repack)
+  VENDOR_IMG="$WORK_DIR/extracted/base/vendor.img"
+  if [ -f "$VENDOR_IMG" ]; then
+    V_WORK=$(mktemp -d)
+    V_PATCHED=0
+    if file "$VENDOR_IMG" 2>/dev/null | grep -qi "EROFS"; then
+      echo "  [*] Unpacking EROFS vendor.img to patch etc/fstab*..."
+      extract.erofs -i "$VENDOR_IMG" -x -o "$V_WORK" >/dev/null 2>&1
+    else
+      V_MNT=$(mktemp -d)
+      if mount -o ro,loop "$VENDOR_IMG" "$V_MNT" 2>/dev/null; then
+        cp -a "$V_MNT/." "$V_WORK/"
+        umount "$V_MNT" || true
+      fi
+      rmdir "$V_MNT" || true
+    fi
+
+    if [ -d "$V_WORK/etc" ]; then
+      python3 - "$V_WORK/etc" << 'PY_VEN_FSTAB'
+import glob, os, re, sys
 
 etc_dir = sys.argv[1]
 patched = 0
-for path in glob.glob(os.path.join(etc_dir, "fstab*")):
-    if not os.path.isfile(path):
+for fp in sorted(glob.glob(os.path.join(etc_dir, "fstab*"))):
+    if not os.path.isfile(fp) or os.path.islink(fp):
         continue
-    lines = open(path, "r", errors="ignore").readlines()
-    new_lines = []
+    lines = open(fp, "r", errors="ignore").readlines()
+    has_erofs = set()
+    for ln in lines:
+        p = ln.split()
+        if len(p) >= 3 and p[0] in ("system", "system_ext", "product") and p[2] == "erofs":
+            has_erofs.add(p[0])
+    out = []
     changed = False
     for ln in lines:
-        parts = ln.split()
-        if len(parts) >= 4 and parts[0] in ("system", "system_ext", "product") and parts[2] == "ext4":
-            erofs_ln = ln.replace("\text4\t", "\terofs\t", 1).replace(" ext4 ", " erofs ", 1)
-            erofs_ln = erofs_ln.replace("barrier=1,", "").replace(",barrier=1", "").replace("discard,", "").replace(",discard", "")
-            if erofs_ln != ln:
-                new_lines.append(erofs_ln)
+        p = ln.split()
+        if len(p) >= 5 and p[0] in ("system", "system_ext", "product", "vendor", "odm"):
+            new_ln = re.sub(r',avb_keys=[^,\s]+', '', ln)
+            new_ln = re.sub(r',avb(=[^,\s]+)?', '', new_ln)
+            new_ln = re.sub(r'\bavb(=[^,\s]+)?,', '', new_ln)
+            if new_ln != ln:
                 changed = True
-        new_lines.append(ln)
+                ln = new_ln
+                p = ln.split()
+        if len(p) >= 5 and p[0] in ("system", "system_ext", "product") and p[2] == "ext4" and p[0] not in has_erofs:
+            out.append(f"{p[0]}\t{p[1]}\terofs\tro\t{p[4]}\n")
+            has_erofs.add(p[0])
+            changed = True
+        out.append(ln)
     if changed:
-        open(path, "w").writelines(new_lines)
+        open(fp, "w").writelines(out)
         patched += 1
-print(f"Patched {patched} vendor fstab file(s) for EROFS support.")
-EOF_FSTAB
-      umount "$V_MNT" || true
-      RC=0; e2fsck -fy "$VENDOR_PATCH" >/dev/null 2>&1 || RC=$?
-      resize2fs -M "$VENDOR_PATCH" >/dev/null 2>&1 || true
-      VBLKS=$(dumpe2fs -h "$VENDOR_PATCH" 2>/dev/null | awk '/^Block count:/ {print $3}')
-      [ -n "$VBLKS" ] && truncate -s "$(( VBLKS * 4096 ))" "$VENDOR_PATCH"
-      USE_EROFS=1
-    else
-      rm -f "$VENDOR_PATCH"
+        print(f"  [+] Patched vendor fstab: {os.path.basename(fp)}")
+print(f"  [*] Total vendor fstab files patched: {patched}")
+PY_VEN_FSTAB
+
+      # Repack vendor.img as EROFS with vendor_file_contexts
+      VFC_RAW="$WORK_DIR/vendor_fc_raw"
+      VFC_VER="$WORK_DIR/vendor_fc_verified"
+      : > "$VFC_RAW"
+      for fc in "$V_WORK/etc/selinux/vendor_file_contexts" "$SYS_ROOT/etc/selinux/plat_file_contexts"; do
+        [ -f "$fc" ] && grep -vE '^[[:space:]]*(#|$)' "$fc" >> "$VFC_RAW" 2>/dev/null || true
+      done
+      rm -f "${VENDOR_IMG}.new"
+      if validate_fc "/vendor" "$VFC_RAW" "$VFC_VER"; then
+        mkfs.erofs -zlz4hc,12 -E legacy-compress -T 1230768000 --mount-point="/vendor" --file-contexts="$VFC_VER" "${VENDOR_IMG}.new" "$V_WORK"
+        echo "  [+] Repacked vendor.img as EROFS with SELinux vendor_file_contexts"
+      else
+        mkfs.erofs -zlz4hc,12 -E legacy-compress -T 1230768000 "${VENDOR_IMG}.new" "$V_WORK"
+        echo "  [!] Repacked vendor.img without file_contexts (fallback)"
+      fi
+      mv "${VENDOR_IMG}.new" "$VENDOR_IMG"
     fi
-    rmdir "$V_MNT" || true
+    rm -rf "$V_WORK"
   fi
 fi
-[ -n "$TEMP_VENDOR_DIR" ] && rm -rf "$TEMP_VENDOR_DIR"
-echo "Detected violet FS config: KERNEL_EROFS=$KERNEL_EROFS FSTAB_EROFS=$FSTAB_EROFS USE_EROFS=$USE_EROFS"
 
 repack_img() {
   local label="$1" out_img="$2" src_dir="$3"
@@ -727,15 +1002,13 @@ repack_img() {
   [ "$label" = "system" ] && mp="/"
   rm -f "$out_img"
   if [ "$USE_EROFS" -eq 1 ] && command -v mkfs.erofs >/dev/null 2>&1; then
-    if [ -s "${MERGED_FC:-}" ] && mkfs.erofs --help 2>&1 | grep -q -- '--file-contexts'; then
-      mkfs.erofs -zlz4hc,12 -T 1230768000 --mount-point="$mp" --file-contexts="$MERGED_FC" "$out_img" "$src_dir" \
-        || mkfs.erofs -zlz4hc,12 -T 1230768000 "$out_img" "$src_dir" \
-        || mkfs.erofs -zlz4hc "$out_img" "$src_dir" \
-        || mkfs.erofs "$out_img" "$src_dir"
+    if [ "$USE_FC" -eq 1 ] && [ -s "$VERIFIED_FC" ]; then
+      mkfs.erofs -zlz4hc,12 -E legacy-compress -T 1230768000 --mount-point="$mp" --file-contexts="$VERIFIED_FC" "$out_img" "$src_dir"
+      echo "  [+] Repacked ${label}.img (EROFS legacy-compress + SELinux file_contexts)"
     else
-      mkfs.erofs -zlz4hc,12 -T 1230768000 "$out_img" "$src_dir" \
-        || mkfs.erofs -zlz4hc "$out_img" "$src_dir" \
-        || mkfs.erofs "$out_img" "$src_dir"
+      mkfs.erofs -zlz4hc,12 -E legacy-compress -T 1230768000 "$out_img" "$src_dir" \
+        || mkfs.erofs -zlz4hc "$out_img" "$src_dir"
+      echo "  [!] Repacked ${label}.img (EROFS without file_contexts)"
     fi
   else
     make_ext4fs -l 1024M -a "$label" "$out_img" "$src_dir"
