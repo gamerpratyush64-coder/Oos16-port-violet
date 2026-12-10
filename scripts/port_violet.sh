@@ -108,7 +108,7 @@ done
 
 # Preserved: SystemUI, Launcher, Settings, GameSpace/OplusGames, AOD, GMS/PlayStore, Dialer/SMS, WebView
 BLOAT_LIST=(
-  "OplusCamera" "LinkToWindows" "YourPhone" "Instant" "OplusInstant" "QuickApp" "OppoGallery2" "OplusGallery" "Gallery" "Photos"
+  "OplusCamera" "GoogleTTS" "SoftwareUpdate" "OplusOta" "RetailDemo" "OPShelf" "OplusShelf" "ChildrenSpace" "SimpleMode" "OnePlusAccount" "OplusAccount" "UserCenter" "HeyFun" "AppMarket" "AppCenter" "OplusCare" "OnePlusCare" "ARCore" "OplusBugReport" "AonService" "FloatAssistant" "PrintSpooler" "PrintRecommendationService" "LiveTranscribe" "SoundAmplifier" "SwitchAccess" "VoiceAccess" "FamilyLink" "ParentalControls" "LinkToWindows" "YourPhone" "Instant" "OplusInstant" "QuickApp" "OppoGallery2" "OplusGallery" "Gallery" "Photos"
   "HeyTap" "NearMe" "ColorDirect" "OplusBrowser" "KeKeMarket" "KeKe"
   "FinShellPay" "OplusMail" "ORoaming" "SmartEngine" "AIUnit" "Breeno"
   "OplusAI" "AIGC" "AiEngine" "OCloud" "CloudService" "OplusStore"
@@ -142,7 +142,12 @@ for app in "${BLOAT_LIST[@]}"; do
 done
 
 # Remove heavy media/demo videos (>2MB) and standalone on-device AI model blobs
-find "$SYS_ROOT/oplus" "$WORK_DIR/rootfs/system_ext" -type f \( -name "*.mp4" -o -name "*.webm" \) -size +2M -delete 2>/dev/null || true
+# Exact-match trim for short bloat directory names
+for exact_app in UMS Olc OtaUi Shelf OplusShelf; do
+  find "$SYS_ROOT/oplus" "$WORK_DIR/rootfs/product" "$WORK_DIR/rootfs/system_ext" -maxdepth 4 -type d -name "$exact_app" -exec rm -rf {} + 2>/dev/null || true
+done
+find "$SYS_ROOT/oplus" "$WORK_DIR/rootfs/system_ext" -type f \( -name "*.mp4" -o -name "*.webm" \) -size +1M -delete 2>/dev/null || true
+find "$SYS_ROOT/oplus" -type f \( -name "*.png" -o -name "*.jpg" -o -name "*.webp" \) -size +2M -delete 2>/dev/null || true
 find "$SYS_ROOT/oplus" -type f \( -name "*.tflite" -o -name "*.onnx" -o -name "*.mnn" -o -name "*.gguf" \) -delete 2>/dev/null || true
 
 # Strip prebuilt oat/ caches ONLY when classes.dex exists inside the APK
@@ -483,7 +488,7 @@ repack_img() {
   local label="$1" out_img="$2" src_dir="$3"
   rm -f "$out_img"
   if [ "$USE_EROFS" -eq 1 ] && command -v mkfs.erofs >/dev/null 2>&1; then
-    mkfs.erofs -zlz4hc,9 -T 1230768000 "$out_img" "$src_dir" \
+    mkfs.erofs -zlz4hc,12 -T 1230768000 "$out_img" "$src_dir" \
       || mkfs.erofs -zlz4hc "$out_img" "$src_dir" \
       || mkfs.erofs "$out_img" "$src_dir"
   else
