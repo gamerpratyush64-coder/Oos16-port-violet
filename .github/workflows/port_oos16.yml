@@ -101,8 +101,8 @@ jobs:
           sudo chmod +x /usr/local/bin/make_ext4fs
           # --- Build SELinux-enabled erofs-utils (replaces Ubuntu 1.4) ---
           sudo apt-get update -qq
-          sudo apt-get install -y autoconf automake libtool pkg-config uuid-dev liblz4-dev libselinux1-dev libpcre2-dev zlib1g-dev secilc cpio brotli || true
-          if ! mkfs.erofs --help 2>&1 | grep -q -- '--file-contexts'; then
+          sudo apt-get install -y build-essential autoconf automake libtool pkg-config uuid-dev liblz4-dev libselinux1-dev libpcre2-dev zlib1g-dev secilc cpio brotli || true
+          if ! mkfs.erofs --help 2>&1 | grep -q -- '--mount-point'; then
             rm -rf /tmp/erofs-utils
             git clone --depth 1 --branch v1.8.2 https://github.com/erofs/erofs-utils.git /tmp/erofs-utils || git clone --depth 1 https://github.com/erofs/erofs-utils.git /tmp/erofs-utils
             (cd /tmp/erofs-utils && ./autogen.sh && ./configure --prefix=/usr/local --with-selinux --enable-lz4 --disable-fuse && make -j$(nproc) && sudo make install)
@@ -110,7 +110,10 @@ jobs:
             hash -r
           fi
           echo "Active mkfs.erofs: $(which mkfs.erofs)"
-          mkfs.erofs --help 2>&1 | grep -E 'file-contexts|mount-point' || true
+          export PATH="/usr/local/bin:$PATH"
+          mkfs.erofs --help 2>&1 | grep -E 'file-contexts|mount-point'
+          mkfs.erofs --help 2>&1 | grep -q -- '--mount-point' || { echo 'ERROR: mkfs.erofs lacks --mount-point!'; exit 1; }
+          mkfs.erofs --help 2>&1 | grep -q -- '--file-contexts' || { echo 'ERROR: mkfs.erofs lacks --file-contexts!'; exit 1; }
           which extract.erofs make_ext4fs mkfs.erofs
 
       - name: Download Base and Donor ROMs

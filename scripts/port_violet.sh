@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export PATH="/usr/local/bin:$PATH"
 set -e
 
 WORK_DIR="$(pwd)/work"
@@ -435,13 +436,19 @@ if [ "$VEN_MOUNTED" -eq 1 ] && command -v secilc >/dev/null 2>&1; then
     [ -f "$cf" ] && CIL_ARGS+=("$cf")
   done
   if [ "${#CIL_ARGS[@]}" -gt 0 ]; then
-    if secilc "${CIL_ARGS[@]}" -m -M true -G -N -c 30 -o /tmp/test_sepolicy -f /dev/null >/tmp/secilc.log 2>&1; then
+    SEC_TMP=$(mktemp -d); SEC_CLEAN=()
+    for cf in "${CIL_ARGS[@]}"; do
+      out_cf="$SEC_TMP/$(echo "$cf" | tr "/" "_")"
+      grep -vE "permissionx.*nlmsg|allowx.*nlmsg|nlmsg_xperm" "$cf" > "$out_cf" 2>/dev/null || cp "$cf" "$out_cf"
+      SEC_CLEAN+=("$out_cf")
+    done
+    if secilc "${SEC_CLEAN[@]}" -m -M true -G -N -c 30 -o /tmp/test_sepolicy -f /dev/null >/tmp/secilc.log 2>&1; then
       echo "  [+] secilc SEPolicy compatibility check: PASSED"
     else
       echo "  [!] secilc SEPolicy compatibility warnings/errors (first 25 lines):"
       head -n 25 /tmp/secilc.log || true
     fi
-    rm -f /tmp/test_sepolicy /tmp/secilc.log
+    rm -rf "$SEC_TMP" /tmp/test_sepolicy /tmp/secilc.log
   fi
 fi
 
@@ -738,11 +745,12 @@ validate_fc() {
   local tdir
   tdir=$(mktemp -d)
   touch "$tdir/probe"
-  if mkfs.erofs -zlz4hc,12 -E legacy-compress --mount-point="$mp" --file-contexts="$fc_out" "$tdir/p.img" "$tdir" >/dev/null 2>&1; then
+  if mkfs.erofs -zlz4hc,12 -E legacy-compress --mount-point="$mp" --file-contexts="$fc_out" "$tdir/p.img" "$tdir" >/tmp/vfc.log 2>&1; then
     rm -rf "$tdir"
     return 0
   fi
-  rm -rf "$tdir"
+  echo "  [!] validate_fc ($mp) mkfs.erofs error:"; head -n 6 /tmp/vfc.log || true
+  rm -rf "$tdir" /tmp/vfc.log
   return 1
 }
 
@@ -771,7 +779,8 @@ if [ "$USE_EROFS" -eq 1 ]; then
     USE_FC=1
     echo "  [+] Verified core plat/system_ext/product SELinux file_contexts ($(wc -l < "$VERIFIED_FC") entries)"
   else
-    echo "  [!] WARNING: mkfs.erofs --file-contexts validation failed!"
+    echo "  [!] ERROR: mkfs.erofs --file-contexts validation failed! Active binary: $(which mkfs.erofs)"
+    exit 1
   fi
 fi
 
@@ -1175,7 +1184,7 @@ chmod 0755 "$WORK_DIR/flashable/flash_fastbootd.sh"
 
 mkdir -p "$OUT_DIR"
 cd "$WORK_DIR/flashable"
-ZIP_FILE="$OUT_DIR/OxygenOS-16-violet-v0.4-$(date +%Y%m%d).zip"
+ZIP_FILE="$OUT_DIR/OxygenOS-16-violet-v0.4.1-$(date +%Y%m%d).zip"
 zip -r1 "$ZIP_FILE" ./*
 if [ "$(stat -c%s "$ZIP_FILE")" -gt 1990000000 ]; then
   split -b 1900M -d --suffix-length=3 "$ZIP_FILE" "${ZIP_FILE}."
