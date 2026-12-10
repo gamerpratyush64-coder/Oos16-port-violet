@@ -110,9 +110,10 @@ jobs:
       - name: Execute violet OOS 16 porting pipeline
         run: |
           chmod +x scripts/port_violet.sh
-          sudo -E ./scripts/port_violet.sh
+          if [ "${{ inputs.build_tag }}" = "audit-only" ]; then sudo -E bash ./scripts/audit_rom.sh; else sudo -E ./scripts/port_violet.sh; fi
 
       - name: Upload Flashable Zip to GitHub Release
+        if: inputs.build_tag != 'audit-only'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.build_tag }}

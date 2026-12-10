@@ -229,7 +229,7 @@ for bpart in product system_ext system; do
       if [ -d "$root_prefix/overlay" ]; then
         mkdir -p "$WORK_DIR/rootfs/product/overlay"
         find "$root_prefix/overlay" -maxdepth 2 -type f -name "*.apk" \
-          \( -iname "*violet*" -o -iname "*cutout*" -o -iname "*notch*" -o -iname "*display*" -o -iname "*brightness*" -o -iname "*frameworksres*" -o -iname "*systemui*target*" -o -iname "*powerprofile*" -o -iname "*aperture*" \) \
+          \( -iname "*cutout*" -o -iname "*notch*" -o -iname "*powerprofile*" -o -iname "*aperture*" \) \
           -exec cp -a {} "$WORK_DIR/rootfs/product/overlay/" \; 2>/dev/null || true
       fi
     done
@@ -355,6 +355,243 @@ if [ -f "$SYS_ROOT/framework/oplus-framework.jar" ]; then
 fi
 
 set -e
+# === 5b. START BOOTLOOP & STABILITY FIXES ===
+echo "=== 5b. Applying Bootloop Fixes (/my_* SAR root, 4.14 ART/FBE, Watchdogs, VINTF, Adreno 612, SEPolicy, Boot ADB) ==="
+
+# 1. Promote OPLUS /my_* partitions to real directories at SAR root (/) with /system/oplus symlinks
+for mypart in my_product my_stock my_heytap my_bigball my_manifest my_region my_carrier my_company my_preload my_engineering; do
+  if [ -d "$SYS_ROOT/oplus/$mypart" ] && [ ! -L "$SYS_ROOT/oplus/$mypart" ]; then
+    rm -rf "$WORK_DIR/rootfs/system/$mypart"
+    mv "$SYS_ROOT/oplus/$mypart" "$WORK_DIR/rootfs/system/$mypart"
+    ln -s "/$mypart" "$SYS_ROOT/oplus/$mypart"
+    echo "  [+] Promoted /$mypart to SAR root (symlinked at /system/oplus/$mypart)"
+  fi
+done
+if [ -f "$SYS_ROOT/etc/init/init.oplus_violet.rc" ]; then
+  sed -i -E 's|^([[:space:]]*mount[[:space:]].*/my_)|# \1|' "$SYS_ROOT/etc/init/init.oplus_violet.rc"
+fi
+
+# 2. Disable OPLUS phoenix/theia/hang watchdogs that force-reboot non-OPLUS kernels
+find "$WORK_DIR/rootfs/system" "$WORK_DIR/rootfs/system_ext" "$WORK_DIR/rootfs/product" \
+  -type f -name "*.rc" \( -iname "*phoenix*" -o -iname "*theia*" -o -iname "*hang_oplus*" -o -iname "*critical_log*" \) \
+  -exec sh -c 'for f; do echo "  [-] Removing OPLUS watchdog rc: $f"; rm -f "$f"; done' _ {} + 2>/dev/null || true
+
+# 3. Relax donor VINTF matrices so missing OPLUS vendor HALs do not abort init
+find "$WORK_DIR/rootfs/system" "$WORK_DIR/rootfs/system_ext" "$WORK_DIR/rootfs/product" \
+  -path "*/etc/vintf/*.xml" -type f \
+  -exec sed -i 's/optional="false"/optional="true"/g' {} + 2>/dev/null || true
+
+# 4. Sync AxionOS base ro.crypto.* props, SEPolicy mapping CIL & run secilc diagnostic
+BASE_CRYPTO_PROPS=""
+V_SEPOL_VER=""
+BASE_SYS_MNT=$(mktemp -d)
+BASE_VEN_MNT=$(mktemp -d)
+SYS_MOUNTED=0
+VEN_MOUNTED=0
+
+if [ -f "$WORK_DIR/extracted/base/vendor.img" ] && mount -o ro,loop "$WORK_DIR/extracted/base/vendor.img" "$BASE_VEN_MNT" 2>/dev/null; then
+  VEN_MOUNTED=1
+  if [ -f "$BASE_VEN_MNT/etc/selinux/plat_sepolicy_vers.txt" ]; then
+    V_SEPOL_VER=$(tr -d '[:space:]' < "$BASE_VEN_MNT/etc/selinux/plat_sepolicy_vers.txt")
+    echo "  [*] AxionOS vendor plat_sepolicy_vers: $V_SEPOL_VER"
+  fi
+fi
+
+if [ -f "$WORK_DIR/extracted/base/system.img" ] && mount -o ro,loop "$WORK_DIR/extracted/base/system.img" "$BASE_SYS_MNT" 2>/dev/null; then
+  SYS_MOUNTED=1
+  for bs_prop in "$BASE_SYS_MNT/system/build.prop" "$BASE_SYS_MNT/build.prop"; do
+    if [ -f "$bs_prop" ]; then
+      BASE_CRYPTO_PROPS=$(grep -E '^ro\.crypto\.' "$bs_prop" 2>/dev/null || true)
+      [ -n "$BASE_CRYPTO_PROPS" ] && break
+    fi
+  done
+  if [ -n "$V_SEPOL_VER" ] && [ ! -f "$SYS_ROOT/etc/selinux/mapping/${V_SEPOL_VER}.cil" ]; then
+    for map_src in "$BASE_SYS_MNT/system/etc/selinux/mapping/${V_SEPOL_VER}.cil" "$BASE_SYS_MNT/etc/selinux/mapping/${V_SEPOL_VER}.cil"; do
+      if [ -f "$map_src" ]; then
+        mkdir -p "$SYS_ROOT/etc/selinux/mapping"
+        cp -a "$map_src" "$SYS_ROOT/etc/selinux/mapping/"
+        chown 0:0 "$SYS_ROOT/etc/selinux/mapping/${V_SEPOL_VER}.cil"
+        chmod 0644 "$SYS_ROOT/etc/selinux/mapping/${V_SEPOL_VER}.cil"
+        echo "  [+] Copied missing SEPolicy mapping ${V_SEPOL_VER}.cil from AxionOS base"
+        break
+      fi
+    done
+  fi
+fi
+
+if [ "$VEN_MOUNTED" -eq 1 ] && command -v secilc >/dev/null 2>&1; then
+  CIL_ARGS=()
+  for cf in \
+    "$SYS_ROOT/etc/selinux/plat_sepolicy.cil" \
+    "$SYS_ROOT/etc/selinux/mapping/${V_SEPOL_VER}.cil" \
+    "$SYS_ROOT/etc/selinux/mapping/${V_SEPOL_VER}.compat.cil" \
+    "$WORK_DIR/rootfs/system_ext/etc/selinux/system_ext_sepolicy.cil" \
+    "$WORK_DIR/rootfs/system_ext/etc/selinux/mapping/${V_SEPOL_VER}.cil" \
+    "$WORK_DIR/rootfs/product/etc/selinux/product_sepolicy.cil" \
+    "$WORK_DIR/rootfs/product/etc/selinux/mapping/${V_SEPOL_VER}.cil" \
+    "$BASE_VEN_MNT/etc/selinux/vendor_sepolicy.cil" \
+    "$BASE_VEN_MNT/etc/selinux/plat_pub_versioned.cil" \
+    "$BASE_VEN_MNT/etc/selinux/nonplat_sepolicy.cil"; do
+    [ -f "$cf" ] && CIL_ARGS+=("$cf")
+  done
+  if [ "${#CIL_ARGS[@]}" -gt 0 ]; then
+    if secilc "${CIL_ARGS[@]}" -m -M true -G -N -c 30 -o /tmp/test_sepolicy -f /dev/null >/tmp/secilc.log 2>&1; then
+      echo "  [+] secilc SEPolicy compatibility check: PASSED"
+    else
+      echo "  [!] secilc SEPolicy compatibility warnings/errors (first 25 lines):"
+      head -n 25 /tmp/secilc.log || true
+    fi
+    rm -f /tmp/test_sepolicy /tmp/secilc.log
+  fi
+fi
+
+[ "$SYS_MOUNTED" -eq 1 ] && umount "$BASE_SYS_MNT" || true
+[ "$VEN_MOUNTED" -eq 1 ] && umount "$BASE_VEN_MNT" || true
+rmdir "$BASE_SYS_MNT" "$BASE_VEN_MNT" 2>/dev/null || true
+
+# 5. Inject Kernel 4.14 ART/FBE, Adreno 612 OpenGL RenderEngine & Forced Boot-Time ADB props
+PROP_5B_TARGETS=()
+for pf in \
+  "$SYS_ROOT/build.prop" \
+  "$WORK_DIR/rootfs/system/my_product/build.prop" \
+  "$WORK_DIR/rootfs/system_ext/etc/build.prop" \
+  "$WORK_DIR/rootfs/product/etc/build.prop"; do
+  [ -f "$pf" ] && PROP_5B_TARGETS+=("$pf")
+done
+
+for pf in "${PROP_5B_TARGETS[@]}"; do
+  sed -i -E \
+    '/^(ro\.debuggable|ro\.adb\.secure|ro\.secure|persist\.sys\.usb\.config|persist\.service\.adb\.enable|persist\.service\.debuggable|ro\.dalvik\.vm\.enable_uffd_gc|debug\.renderengine\.backend|ro\.hwui\.use_vulkan|debug\.sf\.enable_hwc_vds|ro\.surface_flinger\.has_wide_color_display|ro\.surface_flinger\.has_HDR_display|ro\.surface_flinger\.use_color_management|ro\.crypto\.dm_default_key\.|ro\.crypto\.volume\.metadata\.|ro\.crypto\.metadata\.)/d' \
+    "$pf"
+  cat << 'EOF_BOOT_FIXES' >> "$pf"
+
+# --- v0.4 Kernel 4.14, Adreno 612 Graphics & Forced Boot-Time ADB ---
+ro.dalvik.vm.enable_uffd_gc=false
+debug.renderengine.backend=skiaglthreaded
+ro.hwui.use_vulkan=false
+debug.sf.enable_hwc_vds=0
+ro.surface_flinger.has_wide_color_display=false
+ro.surface_flinger.has_HDR_display=false
+ro.surface_flinger.use_color_management=false
+
+# Force unauthenticated ADB on boot for immediate logcat capture
+ro.debuggable=1
+ro.adb.secure=0
+ro.secure=0
+persist.service.adb.enable=1
+persist.service.debuggable=1
+persist.sys.usb.config=mtp,adb
+EOF_BOOT_FIXES
+  if [ -n "$BASE_CRYPTO_PROPS" ] && [ "$pf" = "$SYS_ROOT/build.prop" ]; then
+    printf "\n# Synced violet FBE props from AxionOS 2.9\n%s\n" "$BASE_CRYPTO_PROPS" >> "$pf"
+  fi
+done
+
+# 6. Merge SELinux file_contexts for mkfs.erofs labeling
+MERGED_FC="$WORK_DIR/merged_file_contexts"
+: > "$MERGED_FC"
+for fc in \
+  "$SYS_ROOT/etc/selinux/plat_file_contexts" \
+  "$WORK_DIR/rootfs/system_ext/etc/selinux/system_ext_file_contexts" \
+  "$WORK_DIR/rootfs/product/etc/selinux/product_file_contexts" \
+  "$WORK_DIR/rootfs/system"/my_*/etc/selinux/*file_contexts; do
+  [ -f "$fc" ] && grep -vE '^[[:space:]]*(#|$)' "$fc" >> "$MERGED_FC" 2>/dev/null || true
+done
+echo "  [*] Merged file_contexts lines: $(wc -l < "$MERGED_FC")"
+# === 5b. END BOOTLOOP & STABILITY FIXES ===
+
+# === 5c. START DAILY-DRIVER PRE-FIXES ===
+echo "=== 5c. Applying Daily-Driver Fixes (VoLTE/APNs, 4.14 Hotspot BPF, BT A2DP, Proximity, Video, Charging) ==="
+
+# 1. Copy AxionOS base apns-conf.xml (clean 4G/VoLTE carrier APNs)
+APN_COPIED=0
+for bpart in product system; do
+  bimg="$WORK_DIR/extracted/base/${bpart}.img"
+  [ -f "$bimg" ] || continue
+  AMNT=$(mktemp -d)
+  if mount -o ro,loop "$bimg" "$AMNT" 2>/dev/null; then
+    for apn_src in "$AMNT/etc/apns-conf.xml" "$AMNT/system/etc/apns-conf.xml" "$AMNT/system/product/etc/apns-conf.xml"; do
+      if [ -f "$apn_src" ]; then
+        mkdir -p "$WORK_DIR/rootfs/product/etc"
+        cp -f "$apn_src" "$WORK_DIR/rootfs/product/etc/apns-conf.xml"
+        chown 0:0 "$WORK_DIR/rootfs/product/etc/apns-conf.xml"
+        chmod 0644 "$WORK_DIR/rootfs/product/etc/apns-conf.xml"
+        APN_COPIED=1
+        echo "  [+] Copied base apns-conf.xml from $bpart"
+        break
+      fi
+    done
+    umount "$AMNT" || true
+  fi
+  rmdir "$AMNT" || true
+  [ "$APN_COPIED" -eq 1 ] && break
+done
+
+# 2. Strip incompatible Nord CE 4 XML flags (5G NR, Wi-Fi 6/6E, virtual proximity, stereo speaker, SUPERVOOC, OSIE/MEMC)
+for odir in "$WORK_DIR/rootfs/system"/my_* "$SYS_ROOT/oplus"; do
+  [ -d "$odir" ] && [ ! -L "$odir" ] || continue
+  find "$odir" -type f -name "*.xml" -exec sed -i \
+    -e '/support_5g/d' \
+    -e '/5g_nr/d' \
+    -e '/nr_always_sa/d' \
+    -e '/wifi6/d' \
+    -e '/wifi_6e/d' \
+    -e '/80211ax/d' \
+    -e '/wifi_band_6g/d' \
+    -e '/virtual_proximity/d' \
+    -e '/ultrasonic_proximity/d' \
+    -e '/dual_speaker/d' \
+    -e '/stereo_speaker/d' \
+    -e '/oplus\.software\.audio\.spatial/d' \
+    -e '/supervooc/d' \
+    -e '/dual_cell/d' \
+    -e '/video_osie/d' \
+    -e '/video_sr/d' \
+    -e '/display\.osie/d' \
+    -e '/display\.memc/d' \
+    -e '/display\.iris/d' \
+    {} + 2>/dev/null || true
+done
+
+# 3. Disable Kernel 4.14 eBPF tethering offload at boot_completed (fixes Hotspot "Connected, no internet")
+mkdir -p "$SYS_ROOT/etc/init"
+cat << 'EOF_DAILY_RC' > "$SYS_ROOT/etc/init/init.violet_daily.rc"
+on property:sys.boot_completed=1
+    exec_background - root root -- /system/bin/settings put global tether_offload_disabled 1
+EOF_DAILY_RC
+chown 0:0 "$SYS_ROOT/etc/init/init.violet_daily.rc"
+chmod 0644 "$SYS_ROOT/etc/init/init.violet_daily.rc"
+
+# 4. Inject 4G VoLTE/VoWiFi, Hotspot, Bluetooth software A2DP & 4GB RAM background props
+PROP_5C_TARGETS=("$SYS_ROOT/build.prop")
+[ -f "$WORK_DIR/rootfs/system/my_product/build.prop" ] && PROP_5C_TARGETS+=("$WORK_DIR/rootfs/system/my_product/build.prop")
+
+for pf in "${PROP_5C_TARGETS[@]}"; do
+  sed -i -E \
+    '/^(persist\.dbg\.ims_volte_enable|persist\.dbg\.volte_avail_ovr|persist\.dbg\.vt_avail_ovr|persist\.dbg\.wfc_avail_ovr|persist\.radio\.rat_on|net\.tethering\.noprovisioning|ro\.tethering\.noprovisioning|persist\.sys\.fflag\.override\.settings_tethering_bpf_offload|persist\.bluetooth\.a2dp_offload\.disabled|ro\.bluetooth\.a2dp_offload\.supported|persist\.sys\.oplus\.athena\.enable|ro\.oplus\.ramboost\.support)=/d' \
+    "$pf"
+  cat << 'EOF_DAILY_PROPS' >> "$pf"
+
+# --- v0.4 Daily-Driver Props (VoLTE/VoWiFi, Hotspot, BT Audio, 4GB RAM) ---
+persist.dbg.ims_volte_enable=1
+persist.dbg.volte_avail_ovr=1
+persist.dbg.vt_avail_ovr=1
+persist.dbg.wfc_avail_ovr=1
+persist.radio.rat_on=combine
+
+net.tethering.noprovisioning=true
+ro.tethering.noprovisioning=true
+persist.sys.fflag.override.settings_tethering_bpf_offload=false
+
+persist.bluetooth.a2dp_offload.disabled=true
+ro.bluetooth.a2dp_offload.supported=false
+
+persist.sys.oplus.athena.enable=false
+ro.oplus.ramboost.support=false
+EOF_DAILY_PROPS
+done
+# === 5c. END DAILY-DRIVER PRE-FIXES ===
+
 echo "=== 6. Auto-detecting violet FS & repacking system, system_ext, product ==="
 chmod 0644 "$SYS_ROOT/framework/services.jar" "$SYS_ROOT/framework/oplus-framework.jar" 2>/dev/null || true
 
@@ -486,11 +723,20 @@ echo "Detected violet FS config: KERNEL_EROFS=$KERNEL_EROFS FSTAB_EROFS=$FSTAB_E
 
 repack_img() {
   local label="$1" out_img="$2" src_dir="$3"
+  local mp="/$label"
+  [ "$label" = "system" ] && mp="/"
   rm -f "$out_img"
   if [ "$USE_EROFS" -eq 1 ] && command -v mkfs.erofs >/dev/null 2>&1; then
-    mkfs.erofs -zlz4hc,12 -T 1230768000 "$out_img" "$src_dir" \
-      || mkfs.erofs -zlz4hc "$out_img" "$src_dir" \
-      || mkfs.erofs "$out_img" "$src_dir"
+    if [ -s "${MERGED_FC:-}" ] && mkfs.erofs --help 2>&1 | grep -q -- '--file-contexts'; then
+      mkfs.erofs -zlz4hc,12 -T 1230768000 --mount-point="$mp" --file-contexts="$MERGED_FC" "$out_img" "$src_dir" \
+        || mkfs.erofs -zlz4hc,12 -T 1230768000 "$out_img" "$src_dir" \
+        || mkfs.erofs -zlz4hc "$out_img" "$src_dir" \
+        || mkfs.erofs "$out_img" "$src_dir"
+    else
+      mkfs.erofs -zlz4hc,12 -T 1230768000 "$out_img" "$src_dir" \
+        || mkfs.erofs -zlz4hc "$out_img" "$src_dir" \
+        || mkfs.erofs "$out_img" "$src_dir"
+    fi
   else
     make_ext4fs -l 1024M -a "$label" "$out_img" "$src_dir"
   fi
@@ -513,16 +759,17 @@ import os, re, struct, sys
 d = sys.argv[1]
 
 # 1. Disable AVB verification & verity in vbmeta.img (flag byte 123 = 0x03)
-vb = os.path.join(d, "vbmeta.img")
-if os.path.isfile(vb):
+for vbn in ("vbmeta.img", "vbmeta_system.img"):
+    vb = os.path.join(d, vbn)
+    if not os.path.isfile(vb): continue
     with open(vb, "r+b") as f:
         hdr = f.read(128)
         if len(hdr) >= 124 and hdr[:4] == b"AVB0":
             f.seek(123)
             f.write(b"\x03")
-            print("  [+] Patched vbmeta.img AVB flags -> 0x03 (verity & verification disabled)")
+            print(f"  [+] Patched {vbn} AVB flags -> 0x03 (verity & verification disabled)")
         else:
-            print("  [!] vbmeta.img missing AVB0 header; skipped")
+            print(f"  [!] {vbn} missing AVB0 header; skipped")
 
 # 2. Set androidboot.selinux=permissive in boot.img header v0/v1/v2 cmdline
 bt = os.path.join(d, "boot.img")
@@ -606,7 +853,7 @@ if [ "$IS_DYNAMIC" -eq 1 ]; then
   while IFS='=' read -r part sz; do
     [ -n "$part" ] || continue
     ui_print "  Allocating $part ($((sz / 1048576)) MB)..."
-    "$LPTOOLS" resize "$part" "$sz" || "$LPTOOLS" create "$part" "$sz" || abort_msg "Not enough space in super for $part!"
+    "$LPTOOLS" resize "$part" "$sz" || "$LPTOOLS" create "$part" "$sz" || "$LPTOOLS" create "$part" "$sz" qti_dynamic_partitions || abort_msg "Not enough space in super for $part!"
     "$LPTOOLS" map "$part" 2>/dev/null || true
   done < /tmp/oos16_sizes.txt
 fi
@@ -623,7 +870,7 @@ while IFS='=' read -r part sz; do
   unzip -p "$ZIPFILE" "${part}.img" | dd of="$DST" bs=4M || abort_msg "Failed writing ${part}.img"
 done < /tmp/oos16_sizes.txt
 
-for part in boot dtbo vbmeta; do
+for part in boot dtbo vbmeta vbmeta_system; do
   if unzip -l "$ZIPFILE" "${part}.img" >/dev/null 2>&1; then
     DST="/dev/block/by-name/$part"
     if [ -e "$DST" ]; then
@@ -646,7 +893,7 @@ echo "Boot Redmi Note 7 Pro into fastbootd (OrangeFox -> Reboot -> Fastboot) fir
 for p in system system_ext product vendor odm; do
   [ -f "${p}.img" ] && fastboot flash "$p" "${p}.img"
 done
-for p in boot dtbo vbmeta; do
+for p in boot dtbo vbmeta vbmeta_system; do
   [ -f "${p}.img" ] && fastboot flash "$p" "${p}.img"
 done
 echo "Done. Reboot to OrangeFox and Format Data before booting."
@@ -655,7 +902,7 @@ chmod 0755 "$WORK_DIR/flashable/flash_fastbootd.sh"
 
 mkdir -p "$OUT_DIR"
 cd "$WORK_DIR/flashable"
-ZIP_FILE="$OUT_DIR/OxygenOS-16-violet-v0.2-$(date +%Y%m%d).zip"
+ZIP_FILE="$OUT_DIR/OxygenOS-16-violet-v0.4-$(date +%Y%m%d).zip"
 zip -r1 "$ZIP_FILE" ./*
 if [ "$(stat -c%s "$ZIP_FILE")" -gt 1990000000 ]; then
   split -b 1900M -d --suffix-length=3 "$ZIP_FILE" "${ZIP_FILE}."
