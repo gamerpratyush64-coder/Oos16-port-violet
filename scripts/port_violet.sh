@@ -689,6 +689,225 @@ if [ -f "$WORK_DIR/extracted/base/system_ext.img" ]; then
 fi
 # === 5d. END AUDIT-DRIVEN FIXES ===
 
+# === 5e. START BLIND-BOOT HARDENING ===
+echo "=== 5e. Blind-Boot Hardening (Dynamic /vendor & /odm RC Scrub, BPF/OPLUS Reboot Traps, ELF DT_NEEDED Audit) ==="
+
+# 1. Inspect actual violet vendor.img & odm.img contents so we can scrub EVERY missing /vendor or /odm service
+V_SCAN=$(mktemp -d)
+O_SCAN=$(mktemp -d)
+V_MNTED=0
+O_MNTED=0
+
+unpack_ro_scan() {
+  local img="$1" dst="$2"
+  [ -f "$img" ] || return 1
+  if mount -o ro,loop "$img" "$dst" 2>/dev/null || mount -t erofs -o ro,loop "$img" "$dst" 2>/dev/null; then
+    return 0
+  fi
+  extract.erofs -i "$img" -x -o "$dst" >/dev/null 2>&1 || return 1
+  return 2
+}
+
+if unpack_ro_scan "$WORK_DIR/extracted/base/vendor.img" "$V_SCAN"; then
+  V_MNTED=1
+elif [ "$?" -eq 2 ]; then
+  V_MNTED=0
+fi
+if unpack_ro_scan "$WORK_DIR/extracted/base/odm.img" "$O_SCAN"; then
+  O_MNTED=1
+elif [ "$?" -eq 2 ]; then
+  O_MNTED=0
+fi
+
+python3 - "$V_SCAN" "$O_SCAN" "$WORK_DIR/rootfs/system" "$WORK_DIR/rootfs/system_ext" "$WORK_DIR/rootfs/product" << 'PY_HARDEN'
+import os, re, sys
+
+v_dir, o_dir = sys.argv[1], sys.argv[2]
+roots = sys.argv[3:]
+
+disabled_missing = 0
+disarmed_reboot = 0
+disarmed_oplus_traps = 0
+
+def target_exists(exec_path):
+    if exec_path.startswith("/vendor/"):
+        rel = exec_path[len("/vendor/"):]
+        return os.path.lexists(os.path.join(v_dir, rel))
+    if exec_path.startswith("/odm/"):
+        rel = exec_path[len("/odm/"):]
+        return os.path.lexists(os.path.join(o_dir, rel))
+    return True
+
+def is_oplus_rc(path):
+    low = path.lower()
+    return any(k in low for k in ("oplus", "oppo", "heytap", "my_product", "my_stock", "my_bigball", "my_heytap", "my_region", "my_carrier", "my_manifest", "breeno", "coloros"))
+
+def is_bpf_rc(path):
+    low = os.path.basename(path).lower()
+    return "bpf" in low or "netd" in low
+
+for rdir in roots:
+    if not os.path.isdir(rdir):
+        continue
+    for dp, _, files in os.walk(rdir):
+        for fn in files:
+            if not fn.endswith(".rc"):
+                continue
+            fp = os.path.join(dp, fn)
+            try:
+                lines = open(fp, "r", errors="ignore").readlines()
+            except OSError:
+                continue
+
+            oplus_rc = is_oplus_rc(fp)
+            bpf_rc = is_bpf_rc(fp)
+            out = []
+            skip_svc = False
+            changed = False
+
+            for ln in lines:
+                st = ln.strip()
+                if st.startswith("service "):
+                    parts = st.split()
+                    if len(parts) >= 3 and (parts[2].startswith("/vendor/") or parts[2].startswith("/odm/")):
+                        if not target_exists(parts[2]):
+                            skip_svc = True
+                            changed = True
+                            disabled_missing += 1
+                            out.append("# [v0.4.2 missing-bin] " + ln)
+                            continue
+                    skip_svc = False
+                elif skip_svc:
+                    if st == "" or re.match(r"^(on |import |service )", st):
+                        skip_svc = False
+                    else:
+                        out.append("# [v0.4.2 missing-bin] " + ln)
+                        continue
+
+                # Disarm reboot_on_failure in BPF/netd and OPLUS RC files so init does not panic-reboot
+                if (bpf_rc or oplus_rc) and re.match(r"^reboot_on_failure\b", st):
+                    changed = True
+                    disarmed_reboot += 1
+                    out.append("# [v0.4.2 disarm-reboot] " + ln)
+                    continue
+
+                # Disarm OPLUS-only critical / restart-zygote traps (keep core AOSP services untouched)
+                if oplus_rc and (st == "critical" or st.startswith("critical ") or re.match(r"^onrestart\s+restart\s+(zygote|surfaceflinger)", st)):
+                    changed = True
+                    disarmed_oplus_traps += 1
+                    out.append("# [v0.4.2 disarm-oplus-trap] " + ln)
+                    continue
+
+                out.append(ln)
+
+            if changed:
+                open(fp, "w").writelines(out)
+
+print(f"  [+] Dynamically disabled {disabled_missing} missing /vendor|/odm service(s) across all .rc files")
+print(f"  [+] Disarmed {disarmed_reboot} reboot_on_failure trigger(s) in BPF/OPLUS .rc files")
+print(f"  [+] Disarmed {disarmed_oplus_traps} OPLUS critical/restart-zygote trap(s)")
+PY_HARDEN
+
+# 2. Check AxionOS 2.9 kernel for 4.14 BPF uname-spoof support (diagnostic log)
+python3 - "$WORK_DIR/extracted/base/boot.img" << 'PY_BPF_CHECK'
+import os, subprocess, sys, zlib
+
+bt = sys.argv[1]
+if not os.path.isfile(bt):
+    sys.exit(0)
+data = open(bt, "rb").read()
+raw = data
+gi = data.find(b"\x1f\x8b\x08")
+if gi != -1:
+    try:
+        dec = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(data[gi:])
+        if len(dec) > 100000:
+            raw = dec
+    except Exception:
+        pass
+for magic in (b"\x02\x21\x4c\x18", b"\x04\x22\x4d\x18"):
+    li = data.find(magic)
+    if li != -1 and raw is data:
+        p = subprocess.run(["lz4", "-dc"], input=data[li:], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if len(p.stdout) > 100000:
+            raw = p.stdout
+
+hits = [t.decode() for t in (b"bpfloader", b"netbpfload", b"bpf_prog_load", b"5.4.274", b"5.10.") if t in raw]
+print(f"  [*] Kernel BPF/spoof markers: {', '.join(hits) if hits else 'NONE'}")
+PY_BPF_CHECK
+
+# 3. Pre-pack ELF DT_NEEDED audit on core boot binaries (catches missing .so libs before flashing)
+if command -v readelf >/dev/null 2>&1; then
+  python3 - "$WORK_DIR/rootfs" "$V_SCAN" "$O_SCAN" << 'PY_ELF_AUDIT'
+import os, re, subprocess, sys
+
+rootfs, v_dir, o_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+sys_root = os.path.join(rootfs, "system", "system")
+if not os.path.isdir(sys_root):
+    sys_root = os.path.join(rootfs, "system")
+
+def collect_libs(bit_dir):
+    found = set()
+    search_dirs = [
+        os.path.join(sys_root, bit_dir),
+        os.path.join(sys_root, bit_dir, "bootstrap"),
+        os.path.join(rootfs, "system_ext", bit_dir),
+        os.path.join(rootfs, "product", bit_dir),
+        os.path.join(v_dir, bit_dir),
+        os.path.join(o_dir, bit_dir),
+    ]
+    for d in os.listdir(os.path.join(rootfs, "system")):
+        if d.startswith("my_"):
+            search_dirs.append(os.path.join(rootfs, "system", d, bit_dir))
+    for sd in search_dirs:
+        if not os.path.isdir(sd):
+            continue
+        for root, _, files in os.walk(sd):
+            for fn in files:
+                if fn.endswith(".so"):
+                    found.add(fn)
+    return found
+
+libs64 = collect_libs("lib64")
+libs32 = collect_libs("lib")
+apex_libs = {
+    "libc.so", "libm.so", "libdl.so", "libdl_android.so", "libart.so", "libartbase.so",
+    "libdexfile.so", "libnativehelper.so", "libnativeloader.so", "libandroidicu.so",
+    "libicuuc.so", "libicui18n.so", "libz.so", "libcrypto.so", "libssl.so",
+    "libnetd_resolv.so", "libbpf_bcc.so", "libcom.android.tethering.connectivity_native.so",
+}
+
+targets = [
+    ("bin/surfaceflinger", libs64),
+    ("bin/servicemanager", libs64),
+    ("bin/app_process64", libs64),
+    ("bin/app_process32", libs32),
+    ("bin/netd", libs64),
+    ("bin/audioserver", libs64),
+    ("bin/cameraserver", libs64),
+]
+
+missing_any = False
+for rel, libset in targets:
+    bp = os.path.join(sys_root, rel)
+    if not os.path.isfile(bp):
+        continue
+    out = subprocess.run(["readelf", "-d", bp], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+    needed = re.findall(r"Shared library: \[([^\]]+)\]", out)
+    miss = [lib for lib in needed if lib not in libset and lib not in apex_libs]
+    if miss:
+        missing_any = True
+        print(f"  [!] MISSING DT_NEEDED for /{rel}: {', '.join(miss)}")
+if not missing_any:
+    print("  [+] ELF DT_NEEDED boot-binary audit: PASSED (no missing core .so libraries)")
+PY_ELF_AUDIT
+fi
+
+[ "$V_MNTED" -eq 1 ] && umount "$V_SCAN" 2>/dev/null || true
+[ "$O_MNTED" -eq 1 ] && umount "$O_SCAN" 2>/dev/null || true
+rm -rf "$V_SCAN" "$O_SCAN"
+# === 5e. END BLIND-BOOT HARDENING ===
+
 echo "=== 6. Auto-detecting violet FS & repacking system, system_ext, product ==="
 chmod 0644 "$SYS_ROOT/framework/services.jar" "$SYS_ROOT/framework/oplus-framework.jar" 2>/dev/null || true
 
@@ -1184,7 +1403,7 @@ chmod 0755 "$WORK_DIR/flashable/flash_fastbootd.sh"
 
 mkdir -p "$OUT_DIR"
 cd "$WORK_DIR/flashable"
-ZIP_FILE="$OUT_DIR/OxygenOS-16-violet-v0.4.1-$(date +%Y%m%d).zip"
+ZIP_FILE="$OUT_DIR/OxygenOS-16-violet-v0.4.2-$(date +%Y%m%d).zip"
 zip -r1 "$ZIP_FILE" ./*
 if [ "$(stat -c%s "$ZIP_FILE")" -gt 1990000000 ]; then
   split -b 1900M -d --suffix-length=3 "$ZIP_FILE" "${ZIP_FILE}."
